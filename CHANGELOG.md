@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **The one-command install in the README failed on OpenWrt 25.12.6.**
+  `uclient-fetch` reads each HTTP header line into a 4 KiB buffer, and
+  github.com now sends a longer `Content-Security-Policy` line: the download
+  stopped with `Connection timed out`, then `tar` reported `invalid magic`.
+  Earlier releases use the same buffer size. The command now downloads the
+  same tag from `codeload.github.com`, whose header lines are short.
+
 ## [2.0.1] — 2026-11-12
 
 ### Fixed
