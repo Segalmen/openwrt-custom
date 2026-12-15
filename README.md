@@ -67,10 +67,10 @@ alone what already carries the Priority UDP DSCP.
 | 2c | Services (optional) | every device, service ports, still CS0 | per service |
 | 3 | Bulk | priority devices, Bulk port lists | Bulk tier |
 | 3b | Big HTTPS | priority devices, HTTPS packets > 1000 bytes, or connection above the web limit | Bulk tier |
-| 4 | Browsing | anything still CS0 — in practice the rest of the LAN, below the web limit | Video tier |
+| 4 | Browsing | web traffic still CS0, from any device, below the web limit | Video tier |
 
 Two consequences worth knowing. Whatever the Bulk rule marks never reaches
-Browsing, so with Bulk on, Browsing applies to your other devices only. And
+Browsing: with Bulk on, only the light HTTPS pages of a priority device get it. And
 Big HTTPS only acts on ports the Bulk rule left alone — which is why 443 is
 absent from the default Bulk TCP ports: plain HTTP goes to Bulk wholesale,
 while on HTTPS each packet is judged by size and each connection by volume,
@@ -106,7 +106,7 @@ medium threshold with at least 1 MB received, UDP and TCP go to the Bulk
 class. A large packet sent by the device no longer demotes what it receives.
 Leave this option off for uses that receive a steady stream of full-size
 packets in real time, such as cloud streaming, or a remote desktop over TCP:
-they cannot be told apart from a transfer. Requires ctinfo ON.
+they cannot be told apart from a transfer. The download side needs ctinfo ON.
 
 ### Network-wide services (optional, off by default)
 Classes for every device on the network, each one marking only traffic that
@@ -158,7 +158,7 @@ to do anything.
 ### Browsing Classification
 Optionally classify web browsing traffic (HTTP/HTTPS/QUIC) with a specific
 DSCP value. Only marks CS0 traffic — does not overwrite existing marks, so
-with Bulk enabled it applies to every device except the priority ones. A
+with Bulk enabled it skips whatever the Bulk rules of a priority device matched. A
 connection above the web connection limit is no longer marked.
 
 ### Web connection limit
@@ -267,6 +267,7 @@ The following packages are required for full functionality
 - `kmod-sched-ctinfo` – TC ctinfo action (DSCP restore from conntrack)
 - `nftables` – DSCP marking and classification
 - `kmod-nft-core` – nftables kernel support
+- `kmod-nf-conntrack` – connection tracking
 - `tc` / `tc-full` – traffic control utilities
 - `ip-full` – advanced IP tooling
 - `lua` – required for rpcd backend
@@ -421,7 +422,7 @@ and Server History. **Enable blocking** turns all rules on or off at once.
   default (no section, no option); a single `global` section set to off is
   enough to disable it, which removes the table. The `enabled` option of a
   rule is read the same way.
-- **Range checks** — only IPv4 CIDR is accepted (`a.b.c.d/p` or a single
+- **Range checks** — only IPv4 CIDR is accepted (`a.b.c.d/p`, `/32` for one
   address; `a-b` ranges are no longer accepted). Ranges that contain any
   private/reserved address (`192.0.0.0/8` covers `192.168.0.0/16`), prefixes
   shorter than `/8` and malformed entries are refused in the pages; in a hand-edited config the script skips and logs them:
@@ -604,7 +605,7 @@ upgrade. The following files are overwritten without prompting:
 - `sqm.js` (custom LuCI SQM view)
 - `luci.dscp` (rpcd backend) and the LuCI tab pages
 - LuCI menu / ACL JSON files (the 1.x "Network → DSCP" entry is removed)
-- Server Rules and Lag Simulator scripts
+- Server Rules and Lag Simulator scripts, Bootstrap Dark Blue theme files
 - `dscp-validate.sh` (diagnostic tool) and the uninstaller
 
 **Your configuration in `/etc/config/sqm` is preserved by default** — the
