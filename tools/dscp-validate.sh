@@ -193,11 +193,11 @@ print_section "9. Bulk UDP rules (priority devices, Bulk UDP ports → Bulk DSCP
 print_rules "BulkUDP"
 
 # ----------------------------------------------------------------------------
-print_section "10. Big HTTPS auto-downgrade (>1000 bytes → Bulk DSCP)"
+print_section "10. Big HTTPS auto-downgrade (>1000 bytes or above the web limit → Bulk DSCP)"
 print_rules "BigHTTPS"
 
 # ----------------------------------------------------------------------------
-print_section "11. Browsing rules (traffic still CS0 → Browsing DSCP)"
+print_section "11. Browsing rules (still CS0, below the web limit → Browsing DSCP)"
 print_rules "Brows"
 
 # ----------------------------------------------------------------------------

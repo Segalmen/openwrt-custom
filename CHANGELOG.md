@@ -1,8 +1,22 @@
 # Changelog
 
-## [Unreleased]
+## [2.0.2] — 2026-12-15
+
+### Added
+- **Web connection limit** (`web_max_mb`, default `2` MB, `0` = off), in the
+  DSCP Policies tab. Data a web connection may transfer while still treated as
+  browsing. Existing configs get the default without any change.
 
 ### Fixed
+- **Big HTTPS Auto-Downgrade never moved a download to the Bulk tier.** CAKE
+  classifies a download from the mark left by the last packet the device sent,
+  and a download sends small ACKs, under the 1000-byte threshold: the
+  connection stayed in Best Effort while the rule counters went up. Above the
+  web connection limit every packet the priority device sends on the
+  connection is now marked Bulk, so the download follows.
+- **With Browsing on, large downloads stayed in the Browsing class** (Video
+  tier by default) for their whole duration. Above the limit they now fall
+  back to Best Effort.
 - **The one-command install in the README failed on OpenWrt 25.12.6.**
   `uclient-fetch` reads each HTTP header line into a 4 KiB buffer, and
   github.com now sends a longer `Content-Security-Policy` line: the download

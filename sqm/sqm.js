@@ -488,7 +488,8 @@ return view.extend({
         o.rmempty     = false;
         o.depends('bulk_enable', '1');
         o.description = _('Downgrades large HTTPS packets (&gt;1000 bytes) from priority devices ' +
-                          'to the Bulk DSCP value — the per-packet half of the Bulk rule. ' +
+                          'to the Bulk DSCP value, and every packet of an HTTPS connection above ' +
+                          'the web connection limit below, so that large downloads follow. ' +
                           'It has no effect on ports already listed above, so keep 443 out of ' +
                           'the Bulk TCP ports for it to do anything.');
 
@@ -543,6 +544,20 @@ return view.extend({
                           'over bulk downloads. ' +
                           '<br><b>For deprioritization:</b> use CS1 or LEPHB to push browsing below ' +
                           'Best Effort.');
+
+        // ==== Web connection limit (Big HTTPS and Browsing) ====
+        o = s.taboption('tab_dscp', form.Value, 'web_max_mb',
+            _('Web connection limit (MB)'));
+        o.datatype    = 'and(uinteger,range(0,999999))';
+        o.default     = '2';
+        o.placeholder = '2';
+        o.rmempty     = false;
+        o.depends('browsing_enable', '1');
+        o.depends({ 'bulk_enable': '1', 'big_https_downgrade': '1' });
+        o.description = _('Data a web connection may transfer, both directions added, while ' +
+                          'still treated as browsing. Above it, the connection is a transfer: ' +
+                          'it loses the Browsing DSCP (Best Effort), or goes to the Bulk DSCP on ' +
+                          'a priority device with Big HTTPS on. 0 disables the limit.');
 
         // ==== Network-wide services (2.0.0) ====
         o = s.taboption('tab_dscp', form.DummyValue, '_svc_header');

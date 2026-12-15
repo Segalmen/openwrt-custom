@@ -149,6 +149,18 @@ _load_uci_options() {
     # Big HTTPS auto-downgrade
     BIG_HTTPS_DOWNGRADE="$(uci_get "$SQM_SECTION" big_https_downgrade 1)"
 
+    # Web connection limit in MB (x 1000000 bytes, both directions). Above it
+    # a connection is a transfer, no longer browsing. 0 = no limit.
+    WEB_MAX_MB="$(uci_get "$SQM_SECTION" web_max_mb 2)"
+    case "$WEB_MAX_MB" in
+        *[!0-9]*|???????*)
+            logger -t SQM "Seg_Layer_Cake.qos: invalid web_max_mb '$WEB_MAX_MB' — falling back to '2'"
+            WEB_MAX_MB=2 ;;
+    esac
+    # Strip leading zeros: shell arithmetic reads 08 as octal
+    WEB_MAX_MB="$(printf '%s' "$WEB_MAX_MB" | sed 's/^0*//')"
+    WEB_MAX=$((${WEB_MAX_MB:-0} * 1000000))
+
     # Size tiers on priority traffic (2.0.0, off by default): small packets
     # keep the priority class, medium ones get PRIORITY_MEDIUM_DSCP, large
     # ones are demoted to the bulk class.
@@ -221,7 +233,7 @@ _load_uci_options() {
     export PRIORITY_TCP_ENABLE PRIORITY_TCP_DSCP PRIORITY_TCP_PORTS
     export BROWSING_ENABLE BROWSING_DSCP BROWSING_TCP_PORTS BROWSING_UDP_PORTS
     export BULK_ENABLE BULK_DSCP BULK_TCP_PORTS BULK_UDP_PORTS
-    export BIG_HTTPS_DOWNGRADE
+    export BIG_HTTPS_DOWNGRADE WEB_MAX
     export PRIORITY_SIZE_TIERS PRIORITY_SIZE_SMALL PRIORITY_SIZE_MEDIUM PRIORITY_MEDIUM_DSCP
     export SVC_ICMP_DSCP SVC_DNS SVC_SSH SVC_CONFERENCING SVC_LIVE_VIDEO SVC_VOIP
 }
@@ -311,6 +323,12 @@ ingress() {
 #   2. Priority TCP  → explicit high-priority traffic
 #   3. Bulk (TCP/UDP + BigHTTPS) → background web/download traffic → CS1
 #   4. Browsing → only marks pure CS0 traffic (other devices on LAN)
+#
+# CAKE sees a download packet before these rules do: its class comes from the
+# ctmark, written by the last packet the device SENT. A download is mostly
+# small ACKs going out, so a rule on the size of one packet cannot move it.
+# Rules 3 (HTTPS) and 4 therefore also look at what the connection has
+# transferred so far (ct bytes, both directions, see WEB_MAX).
 # =============================================================================
 # _prio_tier <ip|ip6> <set> <udp|tcp> <ports> <length range> <dscp> <comment>
 # One size tier for the priority devices, both directions, both ports
@@ -593,25 +611,46 @@ _build_dscp_rules() {
                 meta length gt 1000 tcp sport 443 \
                 counter ip6 dscp set "$BULK_DSCP" \
                 comment "BigHTTPSdwn6"
+
+            # A connection above the limit is a transfer: its small packets
+            # too, so that the ctmark stays Bulk and the download follows.
+            if [ "$WEB_MAX" -gt 0 ]; then
+                nft add rule inet sqm_dscp "$_chain" \
+                    ip saddr "$PRIORITY_IP_SET" \
+                    ip dscp != "$PRIORITY_UDP_DSCP" \
+                    tcp dport 443 ct bytes '>=' "$WEB_MAX" \
+                    counter ip dscp set "$BULK_DSCP" \
+                    comment "BigHTTPSheavy4"
+
+                nft add rule inet sqm_dscp "$_chain" \
+                    ip6 saddr "$PRIORITY_IP6_SET" \
+                    ip6 dscp != "$PRIORITY_UDP_DSCP" \
+                    tcp dport 443 ct bytes '>=' "$WEB_MAX" \
+                    counter ip6 dscp set "$BULK_DSCP" \
+                    comment "BigHTTPSheavy6"
+            fi
         fi
     fi
 
     # ------------------------------------------------------------------
     # 4. Browsing classification
     # Only marks CS0 traffic — does not overwrite existing DSCP marks
+    # Only below the web connection limit: above it the connection stays CS0
     # ------------------------------------------------------------------
     if [ "$BROWSING_ENABLE" = "1" ]; then
+        local _young=""
+        [ "$WEB_MAX" -gt 0 ] && _young="ct bytes < $WEB_MAX"
 
         if [ -n "$BROWSING_TCP_PORTS" ]; then
             nft add rule inet sqm_dscp "$_chain" \
                 ip dscp cs0 \
-                tcp dport { "$BROWSING_TCP_PORTS" } \
+                tcp dport { "$BROWSING_TCP_PORTS" } $_young \
                 counter ip dscp set "$BROWSING_DSCP" \
                 comment "BrowsTCP4"
 
             nft add rule inet sqm_dscp "$_chain" \
                 ip6 dscp cs0 \
-                tcp dport { "$BROWSING_TCP_PORTS" } \
+                tcp dport { "$BROWSING_TCP_PORTS" } $_young \
                 counter ip6 dscp set "$BROWSING_DSCP" \
                 comment "BrowsTCP6"
         fi
@@ -619,13 +658,13 @@ _build_dscp_rules() {
         if [ -n "$BROWSING_UDP_PORTS" ]; then
             nft add rule inet sqm_dscp "$_chain" \
                 ip dscp cs0 \
-                udp dport { "$BROWSING_UDP_PORTS" } \
+                udp dport { "$BROWSING_UDP_PORTS" } $_young \
                 counter ip dscp set "$BROWSING_DSCP" \
                 comment "BrowsUDP4"
 
             nft add rule inet sqm_dscp "$_chain" \
                 ip6 dscp cs0 \
-                udp dport { "$BROWSING_UDP_PORTS" } \
+                udp dport { "$BROWSING_UDP_PORTS" } $_young \
                 counter ip6 dscp set "$BROWSING_DSCP" \
                 comment "BrowsUDP6"
         fi

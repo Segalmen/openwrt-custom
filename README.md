@@ -65,15 +65,15 @@ CS0 only.
 | 2b | Size tiers (optional) | rules 1 and 2, by packet size | medium / Bulk tier |
 | 2c | Services (optional) | every device, service ports, still CS0 | per service |
 | 3 | Bulk | priority devices, Bulk port lists | Bulk tier |
-| 3b | Big HTTPS | priority devices, HTTPS packets > 1000 bytes | Bulk tier |
-| 4 | Browsing | anything still CS0 — in practice the rest of the LAN | Video tier |
+| 3b | Big HTTPS | priority devices, HTTPS packets > 1000 bytes, or connection above the web limit | Bulk tier |
+| 4 | Browsing | anything still CS0 — in practice the rest of the LAN, below the web limit | Video tier |
 
 Two consequences worth knowing. Whatever the Bulk rule marks never reaches
 Browsing, so with Bulk on, Browsing applies to your other devices only. And
 Big HTTPS only acts on ports the Bulk rule left alone — which is why 443 is
 absent from the default Bulk TCP ports: plain HTTP goes to Bulk wholesale,
-while on HTTPS each packet is judged by size, keeping browsing responsive and
-sending large downloads to the Bulk tier.
+while on HTTPS each packet is judged by size and each connection by volume,
+keeping browsing responsive and sending large downloads to the Bulk tier.
 
 ### Priority UDP Classification
 Mark UDP traffic from/to priority devices on the specified ports with a
@@ -120,7 +120,8 @@ to the matching browsing list, which is how installs before v1.8.0 behaved.
 
 ### Big HTTPS Auto-Downgrade
 Downgrades large HTTPS packets (> 1000 bytes) from priority devices to the
-Bulk DSCP value — the per-packet half of the Bulk rule. It lives inside the
+Bulk DSCP value, and every packet of an HTTPS connection above the web
+connection limit (see below). It lives inside the
 Bulk rule, so it requires Bulk Classification to be enabled, and it only acts
 on ports the Bulk lists leave alone. Keep 443 out of `bulk_tcp_ports` for it
 to do anything.
@@ -128,7 +129,23 @@ to do anything.
 ### Browsing Classification
 Optionally classify web browsing traffic (HTTP/HTTPS/QUIC) with a specific
 DSCP value. Only marks CS0 traffic — does not overwrite existing marks, so
-with Bulk enabled it applies to every device except the priority ones.
+with Bulk enabled it applies to every device except the priority ones. A
+connection above the web connection limit is no longer marked.
+
+### Web connection limit
+`web_max_mb` (default `2`, *Web connection limit (MB)* in LuCI) is the data a
+web connection may transfer, both directions added (× 1 000 000 bytes), while
+still treated as browsing. Above it:
+
+- with Browsing on, the connection falls back to Best Effort
+- on a priority device with Big HTTPS on, it goes to the Bulk tier
+
+CAKE classifies a download from the last packet the device *sent*, and a
+download mostly sends small ACKs: packet size alone cannot tell it apart, the
+volume of the connection can. `0` disables the limit.
+
+The limit reads the conntrack byte counters. A tool that resets them, such as
+`nlbwmon`, makes every connection look new and the limit has no effect.
 
 ### Common ports per use case
 
@@ -245,6 +262,7 @@ The following packages are required for full functionality
 - nftables-based DSCP marking (IPv4 / IPv6)
 - Separate **UDP and TCP priority classification**
 - **Big HTTPS auto-downgrade** (> 1000 bytes → Bulk DSCP)
+- **Web connection limit** — large downloads leave the Browsing class
 - Optional **web browsing traffic classification** (CS0-only, non-destructive)
 - Optional **bulk traffic classification**
 - Browsing conditioned on CS0 — never overwrites existing DSCP marks
@@ -481,7 +499,7 @@ The installer automatically detects the package manager:
 
 ```sh
 cd /tmp && \
-uclient-fetch -O - https://codeload.github.com/Segalmen/openwrt-custom/tar.gz/refs/tags/v2.0.1 | tar xz && \
+uclient-fetch -O - https://codeload.github.com/Segalmen/openwrt-custom/tar.gz/refs/tags/v2.0.2 | tar xz && \
 cd openwrt-custom-* && \
 sh install.sh
 ```
