@@ -358,6 +358,72 @@ _svc_rule() {
         counter ip6 dscp set "$3" comment "${4}6r"
 }
 
+# Download half of the size tiers (ctinfo ON only, called after the ctmark is
+# stored). The tiers above judge each packet, which is right for upload. On
+# download CAKE reads the ctmark left by the last packet SENT, so one large
+# packet going out would demote everything coming in. The ctmark is therefore
+# taken from what the connection receives: average packet size, and for the
+# bulk class at least TIER_MIN_BYTES received. The receiving direction is
+# "reply" when the device opened the connection, "original" otherwise.
+TIER_MIN_BYTES=1000000
+
+# _tier_chain <udp|tcp> <priority dscp>
+# TCP averages count merged packets (GRO), so any TCP flow receiving full
+# segments counts as large, a remote desktop included.
+_tier_chain() {
+    local _c="tier_$1" _pair _me _rx
+    nft add chain inet sqm_dscp "$_c"
+    # Packets the tiers may have demoted: back to the priority class
+    nft add rule inet sqm_dscp "$_c" meta length '>' "$PRIORITY_SIZE_SMALL" \
+        ct mark set "$(dscp_to_ctmark "$2")" counter comment "TierRX$1"
+    for _pair in original:reply reply:original; do
+        _me="${_pair%:*}"; _rx="${_pair#*:}"
+        [ "$1" = "udp" ] && nft add rule inet sqm_dscp "$_c" \
+            ct direction "$_me" ct "$_rx" avgpkt '>' "$PRIORITY_SIZE_SMALL" \
+            ct mark set "$(dscp_to_ctmark "$PRIORITY_MEDIUM_DSCP")" \
+            counter comment "TierRX$1med"
+        nft add rule inet sqm_dscp "$_c" \
+            ct direction "$_me" ct "$_rx" bytes '>=' "$TIER_MIN_BYTES" \
+            ct "$_rx" avgpkt '>' "$PRIORITY_SIZE_MEDIUM" \
+            ct mark set "$(dscp_to_ctmark "$BULK_DSCP")" \
+            counter comment "TierRX$1large"
+    done
+}
+
+# _tier_jumps <udp|tcp> <priority ports> <bulk ports or "">
+_tier_jumps() {
+    local _f _fam _set
+    for _f in "ip $PRIORITY_IP_SET" "ip6 $PRIORITY_IP6_SET"; do
+        _fam="${_f%% *}"; _set="${_f#* }"
+        # Rule 3 comes after the tiers: what it marked stays as stored
+        [ -n "$3" ] && nft add rule inet sqm_dscp postrouting oifname "$IFACE" \
+            $_fam saddr "$_set" $1 dport { "$3" } return
+        nft add rule inet sqm_dscp postrouting oifname "$IFACE" \
+            $_fam saddr "$_set" $1 sport { "$2" } goto "tier_$1"
+        nft add rule inet sqm_dscp postrouting oifname "$IFACE" \
+            $_fam saddr "$_set" $1 dport { "$2" } goto "tier_$1"
+    done
+}
+
+_tier_download() {
+    local _bu="" _bt=""
+    [ "$PRIORITY_SIZE_TIERS" = "1" ] || return 0
+    if [ "$BULK_ENABLE" = "1" ]; then
+        _bu="$BULK_UDP_PORTS"; _bt="$BULK_TCP_PORTS"
+        if [ "$BIG_HTTPS_DOWNGRADE" = "1" ]; then
+            case ",$_bt," in *,443,*) ;; *) _bt="${_bt:+$_bt,}443" ;; esac
+        fi
+    fi
+    if [ "$PRIORITY_UDP_ENABLE" = "1" ] && [ -n "$PRIORITY_UDP_PORTS" ]; then
+        _tier_chain udp "$PRIORITY_UDP_DSCP"
+        _tier_jumps udp "$PRIORITY_UDP_PORTS" "$_bu"
+    fi
+    if [ "$PRIORITY_TCP_ENABLE" = "1" ] && [ -n "$PRIORITY_TCP_PORTS" ]; then
+        _tier_chain tcp "$PRIORITY_TCP_DSCP"
+        _tier_jumps tcp "$PRIORITY_TCP_PORTS" "$_bt"
+    fi
+}
+
 _build_dscp_rules() {
     local _chain="$1"
 
@@ -719,6 +785,8 @@ NFTEOF
             ip6 nexthdr != { icmpv6 } \
             ct mark set ip6 dscp or 0x80 \
             counter comment "StoreIPv6ctmark"
+
+        _tier_download
 
         # prerouting intentionally empty
 

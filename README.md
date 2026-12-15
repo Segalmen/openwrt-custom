@@ -97,6 +97,15 @@ TCP: packets above the small threshold go to the Bulk class. A large packet
 on a priority port is a transfer (update, download inside the application),
 not real-time traffic.
 
+That is the upload side, judged packet by packet. On download CAKE only knows
+the connection, so each connection is judged on the average size of the packets
+it *receives*: above the small threshold, UDP gets the medium class; above the
+medium threshold with at least 1 MB received, UDP and TCP go to the Bulk
+class. A large packet sent by the device no longer demotes what it receives.
+Leave this option off for uses that receive a steady stream of full-size
+packets in real time, such as cloud streaming, or a remote desktop over TCP:
+they cannot be told apart from a transfer. Requires ctinfo ON.
+
 ### Network-wide services (optional, off by default)
 Classes for every device on the network, each one marking only traffic that
 is still CS0, so a mark set by an application or by the priority rules is
@@ -499,7 +508,7 @@ The installer automatically detects the package manager:
 
 ```sh
 cd /tmp && \
-uclient-fetch -O - https://codeload.github.com/Segalmen/openwrt-custom/tar.gz/refs/tags/v2.0.2 | tar xz && \
+uclient-fetch -O - https://codeload.github.com/Segalmen/openwrt-custom/tar.gz/refs/tags/v2.0.3 | tar xz && \
 cd openwrt-custom-* && \
 sh install.sh
 ```

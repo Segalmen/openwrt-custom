@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.3] — 2026-12-15
+
+### Fixed
+- **Size tiers made download traffic jump between tiers.** CAKE classifies a
+  download from the mark left by the last packet the device sent: one large
+  packet going out sent everything coming in to the Bulk tier, while a real
+  transfer on a priority port stayed in the priority class. On download the
+  class now comes from what the connection receives: average packet size, and
+  at least 1 MB received for the Bulk class. Upload is unchanged. Affects only
+  setups with Size tiers on (off by default).
+
 ## [2.0.2] — 2026-12-15
 
 ### Added

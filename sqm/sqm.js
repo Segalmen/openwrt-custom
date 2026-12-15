@@ -397,7 +397,9 @@ return view.extend({
                           'medium packets get the medium class below, large packets go to the Bulk class. ' +
                           'TCP: packets above the small size go to the Bulk class. ' +
                           'Large packets on a priority port are transfers (updates, downloads inside the ' +
-                          'application), not real-time traffic. Off by default.');
+                          'application), not real-time traffic. Upload is judged per packet, download on ' +
+                          'the average size of what the connection receives (Bulk above the medium size ' +
+                          'and 1 MB). Leave it off for cloud streaming or remote desktop. Off by default.');
 
         o = s.taboption('tab_dscp', form.Value, 'priority_size_small',
             _('Small packet size (bytes)'));
