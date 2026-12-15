@@ -292,7 +292,8 @@ return view.extend({
         o.rmempty     = true;
         o.validate    = validateIPv4List;
         o.description = _('One or more IPv4 addresses or prefixes of latency-sensitive devices ' +
-                          '(console, PC, VoIP phone, workstation...), separated by commas.');
+                          '(console, PC, VoIP phone, workstation...), separated by commas. ' +
+                          'Rules 1 to 3 below apply to these devices only.');
 
         o = s.taboption('tab_dscp', form.Value, 'priority_ip6',
             _('Priority device IPv6 address(es) or prefix(es)'));
@@ -300,7 +301,8 @@ return view.extend({
         o.rmempty     = true;
         o.validate    = validateIPv6List;
         o.description = _('One or more IPv6 addresses or prefixes of latency-sensitive devices, ' +
-                          'separated by commas.');
+                          'separated by commas. If these devices use IPv6, fill this in too: ' +
+                          'rules 1 to 3 do not match their IPv6 traffic from the IPv4 address.');
 
         // ==== UDP ====
         o = s.taboption('tab_dscp', form.Flag, 'priority_udp_enable',
@@ -342,11 +344,19 @@ return view.extend({
         o.depends('priority_udp_enable', '1');
         o.validate    = validatePortList;
         o.description = _('Comma-separated ports or ranges used by latency-sensitive UDP applications. ' +
-                          'Common values: consoles 3074, 3478-3480, 3659 and the wide ' +
-                          '10000-45000 range many real-time apps pick from; WireGuard 51820; OpenVPN 1194; ' +
-                          'IPsec/IKEv2 500 and 4500; Teams and Zoom media 3478-3481 plus ' +
-                          '50000-50059. A VPN tunnel is a single flow for CAKE, so everything ' +
-                          'inside it gets the class you set here, downloads included.');
+                          'Only these ports are prioritized. Examples to copy: ' +
+                          '<br><b>Teams:</b> 3478-3481,50000-50059 ' +
+                          '<br><b>Zoom:</b> 3478-3479,8801-8810 ' +
+                          '<br><b>Webex:</b> 5004,9000 ' +
+                          '<br><b>Google Meet:</b> 3478,19302-19309 ' +
+                          '<br><b>FaceTime:</b> 3478-3497,16384-16387,16393-16402 ' +
+                          '<br><b>Remote desktop (RDP):</b> 3389 ' +
+                          '<br><b>VPN:</b> WireGuard 51820 • OpenVPN 1194 • IPsec/IKEv2 500,4500 ' +
+                          '<br><b>VoIP phone:</b> 5060-5061 plus the RTP range given by your phone or provider ' +
+                          '<br><b>Consoles:</b> 3074,3478-3480,3659, and often 10000-45000 ' +
+                          '<br>A wide range also matches any other UDP traffic using a port inside it. ' +
+                          'A VPN tunnel is a single flow for CAKE: everything inside it gets the ' +
+                          'class you set here, downloads included.');
 
         // ==== TCP ====
         o = s.taboption('tab_dscp', form.Flag, 'priority_tcp_enable',
@@ -354,8 +364,9 @@ return view.extend({
         o.default     = '0';
         o.rmempty     = false;
         o.description = _('Rule 2 of 4. Marks TCP traffic from/to the priority devices above, ' +
-                          'on the specified ports. Useful for remote desktop, video conferencing ' +
-                          'signalling, etc.');
+                          'on the specified ports, with the selected DSCP value. The default value, ' +
+                          'CS0, gives no priority: select AF41 to prioritize a remote desktop ' +
+                          'or a video call.');
 
         o = s.taboption('tab_dscp', form.ListValue, 'priority_tcp_dscp',
             _('Priority DSCP — TCP'));
@@ -384,9 +395,13 @@ return view.extend({
         o.depends('priority_tcp_enable', '1');
         o.validate    = validatePortList;
         o.description = _('Comma-separated TCP ports used by latency-sensitive applications. ' +
-                          'Common values: remote desktop 3389; console login and session ports such ' +
-                          'as 3074 and 3659. Bulk TCP (patch downloads, cloud sync) does not ' +
-                          'belong here — see the Bulk rule below.');
+                          'Examples to copy: ' +
+                          '<br><b>Remote desktop:</b> RDP 3389 • VNC 5900 ' +
+                          '<br><b>SSH:</b> 22 ' +
+                          '<br><b>Video calls when UDP is blocked:</b> Webex 5004 • Zoom 8801-8802 ' +
+                          '<br><b>Console login and sessions:</b> 3074,3659 ' +
+                          '<br>Bulk TCP (patch downloads, cloud sync) does not belong here — ' +
+                          'see the Bulk rule below.');
 
         // ==== Size tiers (2.0.0) ====
         o = s.taboption('tab_dscp', form.Flag, 'priority_size_tiers',
@@ -442,9 +457,10 @@ return view.extend({
         o.rmempty     = false;
         o.description = _('Rule 3 of 4. Marks the web traffic of the priority devices above, ' +
                           'on the Bulk port lists below, with the Bulk DSCP value. ' +
-                          'The default lists cover plain HTTP and leave 443 to the ' +
-                          'Big HTTPS Auto-Downgrade, so browsing stays responsive while ' +
-                          'large downloads are deprioritized.');
+                          'The default TCP list covers plain HTTP and leaves 443 to the ' +
+                          'Big HTTPS Auto-Downgrade, so HTTPS pages stay responsive while ' +
+                          'large downloads are deprioritized. QUIC (UDP 443) follows the ' +
+                          'Bulk UDP ports below. On these ports, this rule wins over rules 1 and 2.');
 
         o = s.taboption('tab_dscp', form.ListValue, 'bulk_dscp',
             _('Bulk traffic DSCP'));
@@ -480,8 +496,9 @@ return view.extend({
         o.depends('bulk_enable', '1');
         o.validate    = validatePortList;
         o.description = _('UDP ports of the priority devices sent to the Bulk DSCP. ' +
-                          'Empty falls back to the Browsing UDP ports, the pre-1.8.0 ' +
-                          'behaviour; set 443 to deprioritize all QUIC from those devices.');
+                          'Empty falls back to the Browsing UDP ports, 443 by default: all ' +
+                          'QUIC traffic of those devices then goes to Bulk, web pages included. ' +
+                          'To leave QUIC alone, enter a port you do not use, such as 9.');
 
         // ==== Big HTTPS auto-downgrade ====
         o = s.taboption('tab_dscp', form.Flag, 'big_https_downgrade',
@@ -568,6 +585,8 @@ return view.extend({
             return '<strong>' + _('Network-wide services') + '</strong><br>' +
                    _('These apply to every device on the network. Each one only marks traffic that ' +
                      'is still CS0, so a mark set by an application or by the priority rules is kept. ' +
+                     'Traffic is recognized by its port: an application that falls back to port 443 is ' +
+                     'treated as web traffic, and the content of a VPN cannot be told apart. ' +
                      'All off by default.');
         };
 
@@ -577,37 +596,52 @@ return view.extend({
         o.value('cs3',  _('CS3 — Broadcast / Signaling (→ Video tier)'));
         o.value('cs5',  _('CS5 — Signaling (→ Voice tier)'));
         o.default     = 'cs0';
+        o.description = _('Only changes the ping itself: a marked ping shows the latency of its own ' +
+                          'tier, not the latency of your applications.');
 
         o = s.taboption('tab_dscp', form.Flag, 'svc_dns',
             _('DNS and NTP → CS3'));
         o.default     = '0';
         o.rmempty     = false;
-        o.description = _('DNS 53, DNS over TLS 853, mDNS 5353, NTP 123.');
+        o.description = _('UDP: DNS 53, DNS over QUIC 853, mDNS 5353, NTP 123. TCP: DNS 53, DNS over TLS 853. ' +
+                          'DNS over HTTPS uses port 443 and is treated as web traffic.');
 
         o = s.taboption('tab_dscp', form.Flag, 'svc_ssh',
             _('SSH → AF41'));
         o.default     = '0';
         o.rmempty     = false;
-        o.description = _('TCP 22, for remote administration sessions.');
+        o.description = _('TCP 22, for remote administration sessions. File transfers over SSH (scp, sftp) ' +
+                          'get the same class, unless the SSH client marks them itself.');
 
         o = s.taboption('tab_dscp', form.Flag, 'svc_conferencing',
             _('Video conferencing → AF41'));
         o.default     = '0';
         o.rmempty     = false;
-        o.description = _('Teams 3478-3481 and 50000-50059, Zoom 8801-8810, Webex 9000 (UDP); ' +
-                          'TURN over TLS 5349, Webex 5004, Zoom 8801-8802 (TCP).');
+        o.description = _('Audio, video and screen sharing of these applications: ' +
+                          '<br><b>Teams:</b> UDP 3478-3481, 50000-50059 ' +
+                          '<br><b>Zoom:</b> UDP 3478-3479, 8801-8810; TCP 8801-8802 ' +
+                          '<br><b>Webex:</b> UDP 5004, 9000; TCP 5004 ' +
+                          '<br><b>Google Meet:</b> UDP 3478, 19302-19309 ' +
+                          '<br><b>TURN over TLS:</b> TCP 5349 ' +
+                          '<br>For another application, add your device and its ports to the Priority UDP rule above.');
 
         o = s.taboption('tab_dscp', form.Flag, 'svc_live_video',
-            _('Live video streaming → AF41'));
+            _('Live broadcasting (RTMP) → AF41'));
         o.default     = '0';
         o.rmempty     = false;
-        o.description = _('RTMP 1935-1936 and related ingest ports 2396, 2935 (TCP).');
+        o.description = _('For a live stream you send, from OBS for example: TCP 1935-1936 (RTMP) and ' +
+                          '2935-2936 (RTMPS). Services that receive RTMPS on port 443, such as ' +
+                          'YouTube, are treated as web traffic. Watching video is web traffic too.');
 
         o = s.taboption('tab_dscp', form.Flag, 'svc_voip',
-            _('VoIP telephony → EF'));
+            _('SIP signalling and Wi-Fi calling → EF'));
         o.default     = '0';
         o.rmempty     = false;
-        o.description = _('SIP 5060-5061, IPsec/IKE 500 and 4500 used by Wi-Fi calling (UDP); SIP 5060-5061 (TCP).');
+        o.description = _('<b>SIP phones:</b> UDP and TCP 5060-5061, the call setup. The voice itself (RTP) ' +
+                          'uses other ports: it is prioritized if the phone marks it, otherwise add the phone and ' +
+                          'the RTP range given by it or your provider to the Priority UDP rule above. ' +
+                          '<br><b>Wi-Fi calling:</b> UDP 500, 4500, voice included. Any other IPsec VPN ' +
+                          'uses the same ports and gets the same class, downloads included.');
 
 
         // ==================================================================

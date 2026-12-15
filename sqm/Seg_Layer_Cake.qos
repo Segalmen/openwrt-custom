@@ -50,15 +50,9 @@ make_nft_set() {
 
 # Convert DSCP name to conntrack mark value (with 0x80 valid flag)
 #
-# RESERVED for future use — intentionally unused, do not remove.
-#
-# The script currently stores DSCP→ctmark directly in nftables via
-# `ct mark set ip dscp | 0x80` (see setup_nftables()) in both ctinfo
-# modes. This helper is kept for:
-#   - Future extensions that may need fixed ctmarks from shell
-#     (e.g. per-rule pre-computed ctmark instead of runtime bitwise OR)
-#   - Portability on older kernels/nftables where bitwise OR on ip dscp
-#     could behave differently (kernel 3.14+ behaves correctly)
+# Used to check the DSCP names read from UCI (validate_dscp) and by the
+# download half of the size tiers. Elsewhere the mark is computed in nftables
+# with `ct mark set ip dscp | 0x80` (see setup_nftables()).
 #
 # Usage: ctmark=$(dscp_to_ctmark "cs4")  # returns "0xa0"
 dscp_to_ctmark() {
@@ -582,10 +576,10 @@ _build_dscp_rules() {
     }
     [ "$SVC_SSH" = "1" ] && _svc_rule tcp "22" af41 SvcSSH
     [ "$SVC_CONFERENCING" = "1" ] && {
-        _svc_rule udp "{ 3478-3481, 8801-8810, 9000, 50000-50059 }" af41 SvcConf
+        _svc_rule udp "{ 3478-3481, 5004, 8801-8810, 9000, 19302-19309, 50000-50059 }" af41 SvcConf
         _svc_rule tcp "{ 5004, 5349, 8801-8802 }" af41 SvcConftcp
     }
-    [ "$SVC_LIVE_VIDEO" = "1" ] && _svc_rule tcp "{ 1935-1936, 2396, 2935 }" af41 SvcLive
+    [ "$SVC_LIVE_VIDEO" = "1" ] && _svc_rule tcp "{ 1935-1936, 2935-2936 }" af41 SvcLive
     [ "$SVC_VOIP" = "1" ] && {
         _svc_rule udp "{ 5060-5061, 500, 4500 }" ef SvcVoIP
         _svc_rule tcp "{ 5060-5061 }" ef SvcVoIPtcp

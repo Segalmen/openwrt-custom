@@ -68,17 +68,37 @@ parse_range() {
     return 0
 }
 
+# First and last address of the private/reserved blocks: 0/8, 10/8,
+# 100.64/10, 127/8, 169.254/16, 172.16/12, 192.168/16, 224/3
+RESERVED="0-16777215 167772160-184549375 1681915904-1686110207
+2130706432-2147483647 2851995648-2852061183 2886729728-2887778303
+3232235520-3232301055 3758096384-4294967295"
+
+# is_reserved <a.b.c.d[/p]> (after parse_range): true when the range contains
+# any private/reserved address, so 192.0.0.0/8 is refused like 192.168.1.0/24.
+is_reserved() {
+    local ip="${1%/*}" size r first last
+    local IFS=.
+    set -- $ip
+    unset IFS
+    size=$((1 << (32 - PFX)))
+    first=$(( ($1 * 16777216 + $2 * 65536 + $3 * 256 + $4) / size * size ))
+    last=$((first + size - 1))
+    for r in $RESERVED; do
+        [ "$first" -le "${r#*-}" ] && [ "$last" -ge "${r%-*}" ] && return 0
+    done
+    return 1
+}
+
 add_range() {
-    # Guard: skip private/reserved ranges (self-ban protection). Mirrors the
-    # UI validation in case /etc/config/serverrules is edited by hand.
-    case "$1" in
-        10.*|127.*|0.*|192.168.*|169.254.*|22[4-9].*|2[3-5][0-9].*|\
-        172.1[6-9].*|172.2[0-9].*|172.3[01].*)
-            log "Refused private/reserved range: $1"
-            return 0 ;;
-    esac
     if ! parse_range "$1"; then
         log "Invalid range skipped: $1"
+        return 0
+    fi
+    # Guard: skip private/reserved ranges (self-ban protection). Mirrors the
+    # UI validation in case /etc/config/serverrules is edited by hand.
+    if is_reserved "$1"; then
+        log "Refused private/reserved range: $1"
         return 0
     fi
     if [ "$PFX" -lt "$MIN_PREFIX" ]; then

@@ -1,5 +1,62 @@
 # Changelog
 
+## [2.0.4] — 2026-12-16
+
+### Fixed
+- **Video conferencing missed two sets of ports.** Webex media on UDP 5004 and
+  Google Meet media on UDP 19302-19309 stayed in Best Effort. Both are now
+  covered.
+- **Live broadcasting had a wrong port.** 2396 is replaced by 2936, the second
+  RTMPS port documented by LinkedIn and Microsoft.
+- **PPPoE: the installer selected the wrong interface**, the Ethernet port
+  instead of `pppoe-wan`, so downloads were not classified. It now selects the
+  device IP traffic leaves by.
+- **Overwriting the configuration lost the interface, the link layer and the
+  overhead.** They are now kept, like the bandwidth, devices and ports.
+- **Updating while keeping the configuration** told you to select
+  `Seg_Layer_Cake.qos` in LuCI although it was already selected.
+- **The installer stopped halfway without a terminal**; it now keeps the
+  configuration and goes on.
+- **Uninstalling** did not start SQM again when it was in use before this
+  project, stopped with an error when run twice, and `--keep-config` disabled
+  SQM in the configuration it kept.
+- **Server Rules accepted ranges that contain private addresses**, such as
+  `192.0.0.0/8`, which cuts the LAN off from the router. They are refused in
+  the pages, in the backend and in the script. The Server Rules page shows
+  it with LuCI's own red field and tooltip.
+- **Browsers kept showing the old LuCI pages after an update.** The installer
+  and the uninstaller now make them fetch the current ones.
+- **"Label and block" did not block** until the next reload of Server Rules.
+- **A capture could fill the memory** on a busy line: its size is now limited.
+- **Diagnostic tool:** it stopped without a verdict when the rules were not
+  loaded, showed no configuration for a named SQM section, and reported ctinfo
+  as off when the option was not set.
+
+### Added
+- **Diagnostic tool:** a health check that names each problem and where to fix
+  it, router and network details, the last SQM log messages, `--rules`, and an
+  exit code.
+- The uninstaller is installed as `/root/openwrt-custom-uninstall.sh`.
+- The installer warns about flow offloading and about the example rates.
+
+### Changed
+- **The diagnostic report is masked by default** (IP addresses, MAC addresses,
+  host name). `--full` shows them; `--anonymize` is still accepted.
+- A first install no longer asks to overwrite the configuration file the
+  `sqm-scripts` package has just created.
+- **The DSCP Policies tab and the README say what each option covers**, port
+  by port, and what it treats as web traffic. The port fields give examples to
+  copy for Teams, Zoom, Webex, Google Meet, FaceTime, remote desktop, VPNs and
+  SIP phones. The previous Zoom example did not list its main media ports.
+- "VoIP telephony" is renamed "SIP signalling and Wi-Fi calling", and "Live
+  video streaming" is renamed "Live broadcasting (RTMP)". The option names in
+  the configuration are unchanged.
+- README corrections: the Bulk rule takes precedence over the Priority rules,
+  Server Rules are IPv4 only, the SQM page of `luci-app-sqm` is replaced, what
+  an update keeps, and what to do after a firmware upgrade.
+- Documented: the default Priority TCP DSCP (CS0) gives no priority, and an
+  empty Bulk UDP list sends all QUIC of the priority devices to Bulk.
+
 ## [2.0.3] — 2026-12-15
 
 ### Fixed

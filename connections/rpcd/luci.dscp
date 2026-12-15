@@ -346,13 +346,19 @@ local methods = {
             if pfx < 8 then
                 return { result = jsonc.stringify({ success = false, error = "invalid cidr: prefix shorter than /8 (range too wide)" }) }
             end
-            -- Refuse private/reserved ranges (self-ban protection). Same
-            -- families as the UI guards and serverrules.sh; no bitwise ops.
-            if o1 == 10 or o1 == 127 or o1 == 0 or o1 >= 224
-               or (o1 == 172 and o2 >= 16 and o2 <= 31)
-               or (o1 == 192 and o2 == 168)
-               or (o1 == 169 and o2 == 254) then
-                return { result = jsonc.stringify({ success = false, error = "private/reserved range refused" }) }
+            -- Refuse any range that contains private/reserved addresses
+            -- (self-ban protection). Same blocks as the UI guards and
+            -- serverrules.sh; no bitwise ops.
+            local size  = 2 ^ (32 - pfx)
+            local first = math.floor((o1 * 16777216 + o2 * 65536 + o3 * 256 + o4) / size) * size
+            local last  = first + size - 1
+            for _, r in ipairs({ { 0, 16777215 }, { 167772160, 184549375 },
+                                 { 1681915904, 1686110207 }, { 2130706432, 2147483647 },
+                                 { 2851995648, 2852061183 }, { 2886729728, 2887778303 },
+                                 { 3232235520, 3232301055 }, { 3758096384, 4294967295 } }) do
+                if first <= r[2] and last >= r[1] then
+                    return { result = jsonc.stringify({ success = false, error = "private/reserved range refused" }) }
+                end
             end
 
             local x = uci.cursor()
@@ -388,6 +394,9 @@ local methods = {
             end
 
             x:commit("serverrules")
+            -- A commit from here triggers no reload: without this, a range
+            -- added to an active rule would only be blocked at the next one.
+            os.execute("/etc/init.d/serverrules reload >/dev/null 2>&1")
             return { result = jsonc.stringify({
                 success = true, created = created, name = name, cidr = cidr
             }) }
@@ -622,11 +631,19 @@ local methods = {
             -- after <dur> seconds. -c is a hard packet-count safety net.
             -- The BPF is single-quoted: its parentheses must reach tcpdump,
             -- not be parsed by the shell (which would be a syntax error).
+            -- The file lives in RAM: the watchdog also stops the capture when
+            -- it reaches a quarter of the memory available at the start
+            -- (100 MB at most), so a busy line cannot exhaust the router.
+            local avail = tonumber(run_cmd("sed -n 's/^MemAvailable: *\\([0-9]*\\) kB/\\1/p' /proc/meminfo")
+                                   :match("%d+")) or 65536
+            local max_kb = math.floor(math.min(avail / 4, 102400))
             local cmd = string.format(
                 "tcpdump -i %s -c 200000 -w %s '%s' >/dev/null 2>&1 & "
                 .. "TPID=$!; echo $TPID > %s; "
-                .. "( sleep %d; kill $TPID 2>/dev/null; rm -f %s ) >/dev/null 2>&1 &",
-                iface, fpath, bpf, LOCK, dur, LOCK)
+                .. "( N=0; while [ $N -lt %d ] && kill -0 $TPID 2>/dev/null; do sleep 1; N=$((N + 1)); "
+                .. "S=$(du -k %s 2>/dev/null | cut -f1); [ \"${S:-0}\" -lt %d ] || break; done; "
+                .. "kill $TPID 2>/dev/null; rm -f %s ) >/dev/null 2>&1 &",
+                iface, fpath, bpf, LOCK, dur, fpath, max_kb, LOCK)
             os.execute(cmd)
 
             return { result = jsonc.stringify({

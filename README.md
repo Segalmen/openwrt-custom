@@ -14,7 +14,7 @@ This project provides:
 - Download classification through kernel `ctinfo` DSCP restore
 - Automated installer with dependency handling
 - Optional size tiers on priority traffic and network-wide service classes
-  (DNS, SSH, video conferencing, live video, VoIP)
+  (DNS, SSH, video conferencing, live broadcasting, SIP and Wi-Fi calling)
 - LuCI tabs under **Network → SQM QoS**: SQM, Connections, Server Rules,
   Server History, Captures, Lag Simulator
 - One-click conntrack flush button for the priority devices
@@ -53,10 +53,11 @@ restores the mark on download traffic before CAKE sees it.
 
 ### Rule order — read this first
 
-The classification rules form a cascade. They are evaluated in the order
-below, and each one only sees what the previous ones left alone: a packet
-already marked is not re-marked, because the Services and Browsing rules match
-CS0 only.
+The classification rules form a cascade, evaluated in the order below. The
+Services and Browsing rules match CS0 only: they never change an existing
+mark. The Bulk rule does: on a priority device, traffic to a Bulk port goes to
+the Bulk tier even when it also matches a Priority rule. Big HTTPS leaves
+alone what already carries the Priority UDP DSCP.
 
 | # | Rule | What it matches | Typical result |
 |---|------|-----------------|----------------|
@@ -87,7 +88,8 @@ port (clients that use a random local port, common on PC).
 ### Priority TCP Classification
 Mark TCP traffic from/to priority devices (optional), with the same
 local/remote port matching as Priority UDP.
-Useful for remote desktop, video conferencing signalling, etc.
+Useful for remote desktop or video calls over TCP. The default DSCP, `CS0`,
+gives no priority: select `AF41` for these uses.
 
 ### Size tiers on priority traffic (optional, off by default)
 Refines rules 1 and 2 by packet size. UDP: packets up to the small threshold
@@ -109,16 +111,31 @@ they cannot be told apart from a transfer. Requires ctinfo ON.
 ### Network-wide services (optional, off by default)
 Classes for every device on the network, each one marking only traffic that
 is still CS0, so a mark set by an application or by the priority rules is
-kept:
+kept. Traffic is recognized by its port: an application that falls back to
+port 443 is treated as web traffic, and the content of a VPN cannot be told
+apart.
 
-- ICMP (ping) — not marked by default, `CS3` or `CS5` selectable
-- DNS and NTP → `CS3` (UDP 53, 853, 5353, 123; TCP 53, 853)
-- SSH → `AF41` (TCP 22)
-- Video conferencing → `AF41` (Teams, Zoom, Webex: UDP 3478-3481,
-  8801-8810, 9000, 50000-50059; TCP 5004, 5349, 8801-8802)
-- Live video streaming → `AF41` (RTMP, TCP 1935-1936, 2396, 2935)
-- VoIP telephony → `EF` (SIP 5060-5061 UDP/TCP; IPsec/IKE 500 and 4500 used
-  by Wi-Fi calling)
+- **ICMP (ping)** — not marked by default, `CS3` or `CS5` selectable. Only
+  changes the ping itself, not the latency of your applications
+- **DNS and NTP** → `CS3`: UDP 53, 853, 5353, 123; TCP 53, 853. DNS over
+  HTTPS uses port 443 and is treated as web traffic
+- **SSH** → `AF41`: TCP 22. File transfers over SSH get the same class, unless
+  the SSH client marks them itself
+- **Video conferencing** → `AF41`:
+  - Teams: UDP 3478-3481, 50000-50059
+  - Zoom: UDP 3478-3479, 8801-8810; TCP 8801-8802
+  - Webex: UDP 5004, 9000; TCP 5004
+  - Google Meet: UDP 3478, 19302-19309
+  - TURN over TLS: TCP 5349
+- **Live broadcasting (RTMP)** → `AF41`: TCP 1935-1936 (RTMP), 2935-2936
+  (RTMPS), for a live stream you send. Services that receive RTMPS on port
+  443, such as YouTube, are treated as web traffic, like watching video
+- **SIP signalling and Wi-Fi calling** → `EF`: UDP and TCP 5060-5061 for the
+  setup of SIP calls, UDP 500 and 4500 for Wi-Fi calling, voice included. The
+  voice of a SIP phone (RTP) uses other ports: it is prioritized if the phone
+  marks it, otherwise add the phone and its RTP range to the Priority UDP rule.
+  Any other IPsec VPN uses 500 and 4500 too and gets the same class, downloads
+  included
 
 ### Bulk Traffic Classification
 Mark the web traffic of priority devices with a lower DSCP value so it does
@@ -126,6 +143,9 @@ not compete with real-time traffic. Since v1.8.0 it has its own port lists,
 `bulk_tcp_ports` and `bulk_udp_ports`, independent of the browsing ones.
 Defaults: `80,8080` for TCP, empty for UDP. Leaving either empty falls back
 to the matching browsing list, which is how installs before v1.8.0 behaved.
+With the defaults, all QUIC traffic (UDP 443) of the priority devices
+therefore goes to Bulk, web pages included. To leave QUIC alone, enter a port
+you do not use, such as `9`, in `bulk_udp_ports`.
 
 ### Big HTTPS Auto-Downgrade
 Downgrades large HTTPS packets (> 1000 bytes) from priority devices to the
@@ -164,11 +184,16 @@ your own latency-sensitive uses; the table below gives common examples.
 | Use case | Ports |
 |----------|-------|
 | Consoles and PC clients | UDP `3074`, `3478-3480`, `3659`, often somewhere in `10000-45000` |
-| Remote desktop (RDP) | TCP `3389` |
+| Remote desktop | RDP: TCP and UDP `3389`; VNC: TCP `5900` |
 | WireGuard | UDP `51820` |
 | OpenVPN | UDP `1194` (can fall back to TCP, or to 443) |
 | IPsec / IKEv2 | UDP `500` (key exchange), `4500` (NAT traversal) |
-| Teams, Zoom media | UDP `3478-3481`, `50000-50059` |
+| Teams | UDP `3478-3481`, `50000-50059` |
+| Zoom | UDP `3478-3479`, `8801-8810` |
+| Webex | UDP `5004`, `9000` |
+| Google Meet | UDP `3478`, `19302-19309` |
+| FaceTime | UDP `3478-3497`, `16384-16387`, `16393-16402` |
+| SIP phone | UDP `5060-5061`, plus the RTP range given by the phone or the provider |
 
 Two things worth knowing. A VPN tunnel is a **single flow** for CAKE, so
 everything inside it — a video call and a file download alike — gets the class
@@ -275,10 +300,11 @@ The following packages are required for full functionality
 - Optional **web browsing traffic classification** (CS0-only, non-destructive)
 - Optional **bulk traffic classification**
 - Browsing conditioned on CS0 — never overwrites existing DSCP marks
-- IPv4 and IPv6 support throughout
+- IPv4 and IPv6 classification (Server Rules, Ban and Label are IPv4 only)
 - **Tier-aware DSCP dropdowns** — every option shows its target CAKE tier
-- **Full DSCP coverage** — all standard PHBs available across dropdowns,
-  including LEPHB (RFC8622) for modern scavenger traffic
+- **DSCP coverage** — the standard classes are available across dropdowns,
+  including LEPHB (RFC8622) for modern scavenger traffic; CS6 and CS7, meant
+  for network control, are not offered
 - Automatic SQM lifecycle integration (start/stop/restart)
 - Clean nftables setup and teardown hooks
 - Automatic dependency installation using **opkg** or **apk**
@@ -287,7 +313,7 @@ The following packages are required for full functionality
 - Optional **size tiers** on priority traffic and **network-wide services**
 - **Server Rules**, **Server History**, **Captures** and **Lag Simulator**
   tabs (see below)
-- **Diagnostic tool** with full pipeline validation report
+- **Diagnostic tool** with a masked report and a health check
 
 ---
 
@@ -328,9 +354,9 @@ tc ingress (simple redirect — runs before prerouting)
 
 The installer turns **Network → SQM QoS** into a tabbed page. The first tab,
 **SQM**, is the SQM page itself with its four sub-tabs (Basic Settings, Queue
-Discipline, Link Layer Adaptation, DSCP Policies). The menu change lives in its
-own file (`luci-app-sqm_dscp.json`); `luci-app-sqm` itself is not modified, and
-uninstalling gives it its original menu back.
+Discipline, Link Layer Adaptation, DSCP Policies). It replaces the page of
+`luci-app-sqm` (`sqm.js`, backed up), and the menu change lives in its own file
+(`luci-app-sqm_dscp.json`). Uninstalling gives back the original page and menu.
 
 ### Connections
 
@@ -349,7 +375,7 @@ A **real-time DSCP Connections view**.
 
   On `diffserv3` or `diffserv8` these colours no longer match the tins.
 - Real-time PPS / BPS statistics with moving average
-- **Adaptive polling** — adjusts interval (1–10s) based on router load
+- **Adaptive polling** — adjusts interval (1–10s) to the router's response time
 - **Pause / Resume** button to freeze the view for analysis
 - **Connection counter** with filter display (`X / Y total`)
 - Multi-term filter with AND logic (e.g. `192.168.1.100 udp ef`)
@@ -359,10 +385,12 @@ A **real-time DSCP Connections view**.
   priority devices (IPv4 + IPv6) configured in DSCP Policies. Reads the IPs
   dynamically from UCI, asks for confirmation, then displays the number of
   flushed flows. Useful after changing DSCP rules to force re-classification
-  of in-flight connections.
+  of in-flight connections. Networks wider than `/24` (IPv4) or `/64` (IPv6)
+  are skipped.
 - Public destinations link to ipinfo.io, and show the name of the Server
   Rules entry that covers them
-- Per-flow buttons:
+- Per-flow buttons (a priority flow is one marked EF, CS5, CS4 or
+  AF41 to AF43):
   - **⛔ Ban / ▶ Enable** — add the server's range to Server Rules, or
     enable the rule that covers it. A new rule is always created disabled.
   - **📌 Log** (priority flows) — record the server in Server History
@@ -372,8 +400,10 @@ A **real-time DSCP Connections view**.
     and shows **Label and block**
   - **📷 Ports / 📷 Full / 📷 Capture** — start a tcpdump capture: the
     priority ports, all traffic with this server, or with this IP
-- The suggested range is the real BGP prefix announced for the IP
-  (RIPEstat), falling back to a /24 when the lookup fails. Always editable.
+- The suggested range is the range of the rule that already covers the IP,
+  else the real BGP prefix announced for it (RIPEstat), else a /16 next to one
+  of your rules, else a /24. Always editable. The lookup sends the server's IP
+  address to `stat.ripe.net` when you open the Ban or Label dialog.
 - Rule names accept letters, digits and `_`; spaces typed become `_`.
 
 ### Server Rules
@@ -392,22 +422,24 @@ and Server History. **Enable blocking** turns all rules on or off at once.
   enough to disable it, which removes the table. The `enabled` option of a
   rule is read the same way.
 - **Range checks** — only IPv4 CIDR is accepted (`a.b.c.d/p` or a single
-  address; `a-b` ranges are no longer accepted). Private/reserved ranges,
-  prefixes shorter than `/8` and malformed entries are refused in the
-  pages; in a hand-edited config the script skips and logs them:
+  address; `a-b` ranges are no longer accepted). Ranges that contain any
+  private/reserved address (`192.0.0.0/8` covers `192.168.0.0/16`), prefixes
+  shorter than `/8` and malformed entries are refused in the pages; in a hand-edited config the script skips and logs them:
   `logread -e serverrules`.
 
 ### Server History
 
-Servers recorded with **📌 Log**, with the rule that covers them today, the
-port, the DSCP class and how many times they were logged
+Servers recorded with **📌 Log**, with the rule name saved at that time (or the
+rule that covers them today when there was none), the port, the DSCP class and how many times they were logged
 (`/etc/sqm-dscp/server-history.jsonl`).
 
 ### Captures
 
 Captures started from Connections, stored in RAM (`/tmp/dscp-captures`),
 never served publicly: download goes through the authenticated LuCI session.
-At most 300 seconds per capture, one capture per interface, four at once.
+At most 300 seconds and 200,000 packets per capture, one capture per
+interface, four at once. A capture also stops when its file reaches a quarter
+of the memory available at the start, 100 MB at most.
 Capture on `br-lan` to see the client IP, on the WAN device to see the DSCP
 marks as they leave the router.
 
@@ -428,31 +460,36 @@ Clear all ask for confirmation.
 
 ## Diagnostic tool
 
-A standalone shell script is included to validate that all DSCP / SQM / CAKE
-policies are properly active. It produces a structured 19-section report
-showing rule counters, CAKE per-tin latency, conntrack health, and a final
-verdict.
+`/root/dscp-validate.sh` reads the whole chain (SQM, nftables, conntrack,
+ctinfo, CAKE) and ends with a health check that names each problem and where
+to fix it. It changes nothing on the router.
 
 ### Usage
 
 ```sh
-# Generate a full report (with real IPs, hostname, and prefixes)
-/root/dscp-validate.sh
+# On screen, and saved in RAM to share it
+/root/dscp-validate.sh | tee /tmp/dscp-report.txt
 
-# Save to a timestamped file in RAM (and display on screen)
-/root/dscp-validate.sh | tee /tmp/dscp-report-$(date +%Y%m%d-%H%M).txt
+# With the real addresses and host name, for yourself only
+/root/dscp-validate.sh --full
 
-# Anonymized mode — masks IPs, hostname, and IPv6 prefix
-# Recommended when sharing the report on forums, GitHub issues, etc.
-/root/dscp-validate.sh --anonymize | tee /tmp/report-public.txt
+# Adds the complete nftables table
+/root/dscp-validate.sh --rules
 ```
 
-Reports are written to `/tmp` (RAM): nothing is written to flash, and they
-are gone after a reboot. To copy one to your computer, run this on the
-computer — `scp` is built into Windows 10/11, macOS and Linux:
+**IP addresses, MAC addresses and the host name are masked by default**. Each
+one keeps the same label through the report (`<IPv4-1>`, `<MAC-1>`), so the
+lines about one device can still be matched. Read a report before you publish
+it all the same: the router model, interface names and settings are shown.
+
+The exit code is `0` when the health check finds no problem, else `1`.
+
+Reports saved in `/tmp` are in RAM: nothing is written to flash, and they are
+gone after a reboot. To copy one to your computer, run this on the computer —
+`scp` is built into Windows 10/11, macOS and Linux:
 
 ```sh
-scp -O root@192.168.1.1:/tmp/report-public.txt .
+scp -O root@192.168.1.1:/tmp/dscp-report.txt .
 ```
 
 Replace `192.168.1.1` with your router's address. `-O` makes recent
@@ -463,8 +500,8 @@ it.
 
 ### What the report includes
 
-1. Detected WAN and IFB interfaces
-2. Full UCI SQM configuration snapshot
+1. SQM interface, IFB interface, and the device Internet traffic leaves by
+2. SQM configuration
 3. nftables `sqm_dscp` table status and rule count (depends on enabled options)
 4. Priority UDP rule counters (per IPv4/IPv6 × upload/download)
 5. Priority TCP rule counters
@@ -482,16 +519,28 @@ it.
 17. ctinfo status: kernel module, UCI option, filter on the WAN ingress
 18. Server Rules: ranges loaded, packets dropped, rules configured
 19. Lag Simulator status
+20. Router and network: model, CPU cores, packet steering, RX queues, flow
+    offloading, IPv6, package versions, other tables that set DSCP
+21. Last SQM messages of the system log
+22. The full nftables table (`--rules` only)
 
-Then a quick health check verdict (priority traffic matched, web traffic
-deprioritized).
+### What the health check looks for
 
-### When to use it
+- SQM disabled, another script selected, script missing, rules not loaded,
+  service not started at boot
+- CAKE missing in one direction, or not in `diffserv4` mode
+- Bandwidth still set to the example values
+- SQM on another device than the one Internet traffic leaves by (PPPoE)
+- ctinfo off, or its filter missing
+- Flow offloading on
+- Rules on without any priority device or port, Priority TCP left on `CS0`,
+  IPv6 in use without a priority IPv6 address
+- Another tool that also sets DSCP, `nlbwmon` with the web connection limit
+- Option values refused by the script
+- Which of the enabled rules have matched traffic since SQM started
 
-- After installation, to confirm everything is working
-- After modifying DSCP rules, to verify the new behaviour
-- When asking for support on forums or GitHub issues (use `--anonymize`)
-- For periodic health checks on long-running setups
+It cannot tell whether an application uses the ports you configured: run the
+application, then look at the counters and at the Connections tab.
 
 ---
 
@@ -508,7 +557,7 @@ The installer automatically detects the package manager:
 
 ```sh
 cd /tmp && \
-uclient-fetch -O - https://codeload.github.com/Segalmen/openwrt-custom/tar.gz/refs/tags/v2.0.3 | tar xz && \
+uclient-fetch -O - https://codeload.github.com/Segalmen/openwrt-custom/tar.gz/refs/tags/v2.0.4 | tar xz && \
 cd openwrt-custom-* && \
 sh install.sh
 ```
@@ -518,6 +567,7 @@ sh install.sh
 ```sh
 sh install.sh --dry-run   # Show what would be done without making changes
 sh install.sh --force     # Overwrite existing SQM config without confirmation
+                          # (backed up; same values kept as with "y" below)
 ```
 
 ### The installer will
@@ -529,14 +579,18 @@ sh install.sh --force     # Overwrite existing SQM config without confirmation
 - Back up existing `sqm.js` and `sqm.config` as `.orig` (skipped if the
   existing file is already the custom version), and back up the active
   `/etc/config/sqm` as `sqm.bak-<date>-<time>` on every overwrite.
-- Auto-detect WAN interface
-- Pre-configure SQM via UCI (skipped if you keep your existing config —
-  you'll need to select `Seg_Layer_Cake.qos` manually in LuCI).
+- Auto-detect the WAN interface (`pppoe-wan` on a PPPoE line)
+- Configure and start SQM. When `sqm-scripts` was not installed yet, there is
+  no configuration of yours to protect and no question is asked. Otherwise the
+  installer asks first; if you keep a configuration that uses another script,
+  select `Seg_Layer_Cake.qos` yourself in LuCI.
+- Warn when flow offloading is on
 - Install Server Rules, the Lag Simulator and the Bootstrap Dark Blue theme
   (registered, not activated) — existing `/etc/config/serverrules` and
   `/etc/config/lagsim` are kept
 - Restart required services
-- Install the diagnostic tool to `/root/dscp-validate.sh`
+- Install the diagnostic tool to `/root/dscp-validate.sh` and the uninstaller
+  to `/root/openwrt-custom-uninstall.sh`
 
 ### Upgrading from an earlier version
 
@@ -551,22 +605,25 @@ upgrade. The following files are overwritten without prompting:
 - `luci.dscp` (rpcd backend) and the LuCI tab pages
 - LuCI menu / ACL JSON files (the 1.x "Network → DSCP" entry is removed)
 - Server Rules and Lag Simulator scripts
-- `dscp-validate.sh` (diagnostic tool)
+- `dscp-validate.sh` (diagnostic tool) and the uninstaller
 
 **Your configuration in `/etc/config/sqm` is preserved by default** — the
 installer prompts you before touching it:
 
-| Answer | `/etc/config/sqm` | UCI pre-config (interface, script, enabled) |
-|--------|-------------------|---------------------------------------------|
-| **Y** (overwrite) | replaced with shipped defaults | applied automatically |
-| **N** (keep)      | preserved as-is | **skipped** — select `Seg_Layer_Cake.qos` manually in LuCI |
-| `--force` flag    | replaced unconditionally (no prompt) | applied automatically |
+- **N** (keep, recommended for an update) — your settings are all unchanged.
+  New options work with their default value. Nothing to select in LuCI when
+  the configuration already uses `Seg_Layer_Cake.qos`.
+- **Y** (overwrite) — back to the shipped defaults, with SQM enabled. When the
+  replaced configuration was already ours, these values are kept: interface,
+  bandwidth, link layer and overhead, priority devices and ports. Everything
+  else, such as the DSCP choices, the enabled rules and the services, returns
+  to its default.
+- `--force` — same as **Y**, without the question.
 
 The device, port and bulk options renamed in 2.0.0 are migrated
 automatically to their new names (`priority_ip`, `priority_ip6`,
 `priority_udp_ports`, `priority_tcp_ports`, `bulk_enable`, `bulk_dscp`), on
-every SQM queue. When you answer **Y**, the priority devices and ports of the
-replaced config are kept, like the bandwidth.
+every SQM queue.
 
 Existing UCI configurations remain fully compatible across versions —
 the tier-aware dropdowns display your existing DSCP values correctly
@@ -574,11 +631,11 @@ regardless of which choice you make.
 
 **Backup behavior** — two distinct backups protect your SQM config.
 
-`/etc/config/sqm.orig` and `sqm.js.orig` are written **once**, when no
-`.orig` exists yet. They hold your setup from before any install and are
-what `uninstall.sh` restores. The backup is **skipped if the existing file
-is already the custom version** (byte-identical to what we ship), so a
-re-install never clobbers a real `.orig` with a copy of the custom file.
+`/etc/config/sqm.orig` is written **once**, when no `.orig` exists yet. It
+holds your setup from before the first install and is what the uninstaller
+restores. `sqm.js.orig` is the original LuCI page of `luci-app-sqm`; it is
+never overwritten with one of our pages, whatever its version, and follows
+the package when an update puts a new page in place.
 
 `/etc/config/sqm.bak-<date>-<time>` is written on **every** overwrite of the
 active config, unless that exact config is already saved — as `.orig`, or as
@@ -586,6 +643,13 @@ the most recent `sqm.bak-`. Updating an install therefore keeps your
 customised bandwidth, ports and priority addresses in a dated file next to
 the config. These files are never removed automatically, not even by
 `uninstall.sh` — delete them yourself once you no longer need them.
+
+### After a firmware upgrade
+
+An OpenWrt upgrade that keeps the settings keeps `/etc/config/`, but not the
+files of this project nor its packages: SQM is then configured with a script
+that no longer exists and does not start. Run the installer again and answer
+**N**: your settings are used as they are.
 
 ---
 
@@ -605,12 +669,14 @@ After installation, configure SQM in LuCI:
      for guidance on choosing values
 4. Click **Save & Apply**
 
-After installing or updating, force-reload LuCI with Ctrl+F5. If some pages
-still look old, the browser is keeping cached files: open the developer tools
-(F12), tick "Disable cache" in the Network tab and reload the page, or log out
-of LuCI and log back in.
+After installing or updating, reload LuCI: the installer makes browsers fetch
+the new pages. If one still looks old, force-reload it with Ctrl+F5, or open the
+developer tools (F12), tick "Disable cache" in the Network tab and reload.
 
-⚠️ The installer does not set bandwidth or overhead values automatically.
+⚠️ The installer cannot know the speed of your line. After a first install, SQM
+runs at the **example rates, 100 Mbps down and 20 Mbps up**: your line is
+limited to them until you set your own in *Basic Settings*. Overhead is not
+set either.
 
 DSCP policy logic becomes operational only when:
 - SQM is enabled in *Basic Settings*
@@ -628,9 +694,8 @@ configuration required; the Lag Simulator stays off until you enable it.
 /root/dscp-validate.sh
 ```
 
-Look at the bottom of the report for the health check verdict:
-- ✓ Priority UDP IPv4 has matched ... packets
-- ✓ Bulk / Big HTTPS has matched ... packets (deprioritization active)
+Read the health check at the bottom of the report: `✓` is fine, `⚠` is worth a
+look, `✗` is a problem with where to fix it.
 
 ---
 
@@ -638,7 +703,7 @@ Look at the bottom of the report for the health check verdict:
 
 | Component | Destination |
 |-----------|-------------|
-| `Seg_Layer_Cake.qos` | `/usr/lib/sqm/` |
+| `Seg_Layer_Cake.qos`, `Seg_Layer_Cake.version` | `/usr/lib/sqm/` |
 | `sqm.config` | `/etc/config/sqm` |
 | `sqm.js` (custom SQM LuCI view) | `/www/luci-static/resources/view/network/` |
 | Tab pages (`connections.js`, `serverrules.js`, `history.js`, `captures.js`, `lagsim.js`) | `/www/luci-static/resources/view/dscp/` |
@@ -647,8 +712,11 @@ Look at the bottom of the report for the health check verdict:
 | LuCI ACL rules (`luci-app-dscp.json`) | `/usr/share/rpcd/acl.d/` |
 | Server Rules (`serverrules.sh`, init, config) | `/usr/libexec/serverrules/`, `/etc/init.d/serverrules`, `/etc/config/serverrules` |
 | Lag Simulator (`lagsim`, init, hotplug, config, netem tables) | `/usr/sbin/`, `/etc/init.d/`, `/etc/hotplug.d/net/`, `/etc/config/`, `/usr/lib/tc/` |
-| Bootstrap Dark Blue theme | `/www/luci-static/bootstrap-darkblue/`, `/usr/share/ucode/luci/template/themes/bootstrap-darkblue/` |
-| `dscp-validate.sh` (diagnostic tool) | `/root/` |
+| Bootstrap Dark Blue theme | `/www/luci-static/bootstrap-darkblue/`, `/www/luci-static/resources/menu-bootstrap-darkblue.js`, `/www/luci-static/resources/view/bootstrap-darkblue/`, `/usr/share/ucode/luci/template/themes/bootstrap-darkblue/` |
+| `dscp-validate.sh` (diagnostic tool), `openwrt-custom-uninstall.sh` | `/root/` |
+
+Created while in use: the server history in `/etc/sqm-dscp/`, captures in
+`/tmp/dscp-captures/`, backups next to `/etc/config/sqm`.
 
 ---
 
@@ -657,30 +725,36 @@ Look at the bottom of the report for the health check verdict:
 Simply run:
 
 ```sh
-sh uninstall.sh
+sh /root/openwrt-custom-uninstall.sh
 ```
+
+Installed with a version before 2.0.4? Run `sh uninstall.sh` from the
+extracted archive, or install the current version first.
 
 The uninstaller will:
 1. Stop SQM and remove nftables rules cleanly
 2. Restore the original `sqm.js` from backup
 3. Remove `Seg_Layer_Cake.qos`
-4. Restore the original `sqm.config` from backup
+4. Restore the original `sqm.config` from backup, and start SQM again if it was
+   in use before this project
 5. Stop Server Rules and remove its table, script and config
 6. Stop the Lag Simulator and remove its files (kept when the standalone
    `lagsim` package is installed)
 7. Remove the LuCI tabs, the rpcd backend, the server history, the captures
    and the Bootstrap Dark Blue theme (LuCI goes back to Bootstrap if it was
    active), plus the empty directories the installer created
-8. Remove the diagnostic tool from `/root/`
+8. Remove the diagnostic tool and the uninstaller from `/root/`
 9. Restart LuCI services
+
+The installed packages and the dated backups `/etc/config/sqm.bak-*` stay.
 
 ### Uninstaller options
 
 ```sh
-sh uninstall.sh --dry-run      # Show what would be done without changes
-sh uninstall.sh --force        # No interactive confirmation
-sh uninstall.sh --keep-config  # Keep /etc/config/sqm, serverrules, lagsim
-                               # and the server history as-is
+sh /root/openwrt-custom-uninstall.sh --dry-run      # Show what would be done without changes
+sh /root/openwrt-custom-uninstall.sh --force        # No interactive confirmation
+sh /root/openwrt-custom-uninstall.sh --keep-config  # Keep /etc/config/sqm, serverrules, lagsim
+                                                    # and the server history as-is
 ```
 
 ---
@@ -692,8 +766,16 @@ sh uninstall.sh --keep-config  # Keep /etc/config/sqm, serverrules, lagsim
   short LAN (e.g. a setup with sub-millisecond local paths only),
   you can re-add `rtt 1ms` to `iqdisc_opts` / `eqdisc_opts` via LuCI's
   advanced qdisc options.
-- DSCP policy logic does not require manual DiffServ configuration in LuCI.
-  CAKE automatically operates in DiffServ mode when using `Seg_Layer_Cake.qos`.
+- The configuration installed by this project sets CAKE to `diffserv4`, the
+  mode every tier name in LuCI refers to. If you kept your own SQM
+  configuration, add `diffserv4` to both advanced qdisc options (Queue
+  Discipline tab): without it CAKE uses `diffserv3`, where `CS4` and the AF
+  classes fall into Best Effort.
+- **Flow offloading must be off** (Network → Firewall → Routing/NAT
+  Offloading), software and hardware: offloaded packets skip the DSCP rules.
+- **PPPoE**: select the `pppoe-wan` device in Basic Settings, not the Ethernet
+  port or VLAN below it. The mark used to classify downloads is only stored on
+  the device IP traffic leaves by.
 - This project does not override existing firewall rules.
 - nftables rules are created and removed dynamically on SQM start/stop.
 - The nftables table `sqm_dscp` is fully managed by the SQM lifecycle.

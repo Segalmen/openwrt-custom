@@ -103,7 +103,7 @@ if [ "$FORCE" = "0" ] && [ "$DRY_RUN" = "0" ]; then
     printf "\n${YEL}WARNING${RST}: This script will remove files installed by install.sh.\n"
     printf "Backups (.orig) will be restored if available.\n\n"
     printf "Continue? [y/N]: "
-    read -r REPLY
+    read -r REPLY || REPLY=""
     case "$REPLY" in
         [oOyY]) : ;;
         *)
@@ -122,8 +122,8 @@ info "Step 1/9: Stopping SQM (removing nftables rules)"
 
 if [ "$DRY_RUN" = "0" ]; then
     if [ -x /etc/init.d/sqm ]; then
-        # Disable via UCI first
-        if uci -q get sqm.@queue[0] >/dev/null 2>&1; then
+        # Disable via UCI first (not with --keep-config: the file is left as is)
+        if [ "$KEEP_CONFIG" = "0" ] && uci -q get sqm.@queue[0] >/dev/null 2>&1; then
             uci set sqm.@queue[0].enabled='0'
             uci commit sqm
         fi
@@ -162,6 +162,11 @@ if [ "$DRY_RUN" = "0" ]; then
     elif [ -f "$LUCI_SQM" ]; then
         warn "No sqm.js.orig backup found — removing custom file"
         rm -f "$LUCI_SQM"
+        if command -v apk >/dev/null 2>&1; then
+            warn "→ To get the original SQM page back: apk fix --reinstall luci-app-sqm"
+        else
+            warn "→ To get the original SQM page back: opkg install --force-reinstall luci-app-sqm"
+        fi
     else
         warn "sqm.js not found — skipped"
     fi
@@ -188,6 +193,15 @@ if [ "$KEEP_CONFIG" = "0" ]; then
             cp /etc/config/sqm.orig /etc/config/sqm
             rm -f /etc/config/sqm.orig
             ok "Original SQM config restored"
+            # Step 1 disabled the service: put it back as the package has it,
+            # and start it again when SQM was in use before this project.
+            if [ -x /etc/init.d/sqm ]; then
+                /etc/init.d/sqm enable 2>/dev/null || true
+                if uci -q show sqm | grep -q "\.enabled='1'$"; then
+                    /etc/init.d/sqm start && ok "SQM started with its original config" || \
+                        warn "SQM did not start with its original config — check it in LuCI"
+                fi
+            fi
         else
             warn "No sqm.orig found — removing /etc/config/sqm"
             rm -f /etc/config/sqm
@@ -315,8 +329,8 @@ elif [ "$DRY_RUN" = "0" ]; then
         uci set luci.main.mediaurlbase=/luci-static/bootstrap
         ok "Active theme switched back to bootstrap"
     fi
-    uci -q delete luci.themes.BootstrapDarkBlue
-    uci commit luci
+    uci -q delete luci.themes.BootstrapDarkBlue || true
+    uci -q commit luci || true
     rm -rf /www/luci-static/bootstrap-darkblue \
            /www/luci-static/resources/view/bootstrap-darkblue \
            /usr/share/ucode/luci/template/themes/bootstrap-darkblue
@@ -341,9 +355,10 @@ done
 # =============================================================================
 # Step 8: Remove diagnostic tool
 # =============================================================================
-info "Step 8/9: Removing diagnostic tool"
+info "Step 8/9: Removing diagnostic tool and uninstaller"
 
 safe_rm /root/dscp-validate.sh
+safe_rm /root/openwrt-custom-uninstall.sh
 
 # =============================================================================
 # Step 9: Restart LuCI services
@@ -353,6 +368,11 @@ info "Step 9/9: Restarting services"
 if [ "$DRY_RUN" = "0" ]; then
     # LuCI caches the menu tree; drop it so the original menu is back at once
     rm -f /tmp/luci-indexcache* 2>/dev/null || true
+    # LuCI puts the date of the package database in the address of its page
+    # files: without a new date, browsers keep showing the pages they cached.
+    for f in /lib/apk/db/installed /usr/lib/opkg/status; do
+        if [ -f "$f" ]; then touch "$f"; fi
+    done
     [ -x /etc/init.d/rpcd ]   && /etc/init.d/rpcd restart   && ok "rpcd restarted"
     [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd restart && ok "uhttpd restarted"
 else
@@ -376,7 +396,7 @@ printf "   - /www/luci-static/resources/view/dscp/ (entire directory)\n"
 printf "   - /usr/libexec/rpcd/luci.dscp\n"
 printf "   - /usr/share/luci/menu.d/luci-app-dscp*.json, luci-app-sqm_dscp*.json\n"
 printf "   - /usr/share/rpcd/acl.d/luci-app-dscp*.json\n"
-printf "   - /root/dscp-validate.sh (diagnostic tool)\n"
+printf "   - /root/dscp-validate.sh, /root/openwrt-custom-uninstall.sh\n"
 printf "   - Server Rules: /etc/init.d/serverrules, /usr/libexec/serverrules/,\n"
 printf "     /etc/config/serverrules (unless --keep-config)\n"
 printf "   - Lag Simulator: /usr/sbin/lagsim, /etc/init.d/lagsim, hotplug, .dist,\n"
@@ -394,5 +414,5 @@ else
     printf "  Use 'opkg remove <package>' if you wish to remove them.\n"
 fi
 printf "\n"
-printf "  System restored to a clean OpenWrt state.\n"
+printf "  The files of this project are removed; packages and backups stay.\n"
 printf "\n"

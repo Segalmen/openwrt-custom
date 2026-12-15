@@ -205,6 +205,7 @@ function isPublicIp(ip) {
     return !((o[0] === 10) || (o[0] === 127) || (o[0] === 0) ||
              (o[0] === 172 && o[1] >= 16 && o[1] <= 31) ||
              (o[0] === 192 && o[1] === 168) ||
+             (o[0] === 100 && o[1] >= 64 && o[1] <= 127) ||
              (o[0] === 169 && o[1] === 254) || (o[0] >= 224));
 }
 
@@ -236,17 +237,31 @@ function cidrTooWide(cidr) {
     return !!c && c.prefix < MIN_CIDR_PREFIX;
 }
 
-// Refuse private/reserved CIDRs (self-ban guard, same families as isPublicIp)
-// and prefixes shorter than /8.
+// Private/reserved blocks, first and last address: 0/8, 10/8, 100.64/10, 127/8,
+// 169.254/16, 172.16/12, 192.168/16, 224/3. Same list in serverrules.sh,
+// luci.dscp, serverrules.js, connections.js and history.js.
+var RESERVED_BLOCKS = [
+    [ 0, 16777215 ], [ 167772160, 184549375 ], [ 1681915904, 1686110207 ],
+    [ 2130706432, 2147483647 ], [ 2851995648, 2852061183 ],
+    [ 2886729728, 2887778303 ], [ 3232235520, 3232301055 ],
+    [ 3758096384, 4294967295 ]
+];
+
+// True when a range holds any private/reserved address: 192.0.0.0/8 is
+// refused like 192.168.1.0/24, it would cut the LAN off from the router.
+function touchesReserved(base, prefix) {
+    var size = Math.pow(2, 32 - prefix);
+    var first = Math.floor(base / size) * size, last = first + size - 1;
+    return RESERVED_BLOCKS.some(function(r) { return first <= r[1] && last >= r[0]; });
+}
+
+// Refuse ranges with private/reserved addresses (self-ban guard) and prefixes
+// shorter than /8.
 function isPublicCidr(cidr) {
     var c = parseCidr4(cidr);
     if (!c) return false;
     if (c.prefix < MIN_CIDR_PREFIX) return false;
-    var o0 = (c.base >>> 24) & 255, o1 = (c.base >>> 16) & 255;
-    return !((o0 === 10) || (o0 === 127) || (o0 === 0) ||
-             (o0 === 172 && o1 >= 16 && o1 <= 31) ||
-             (o0 === 192 && o1 === 168) ||
-             (o0 === 169 && o1 === 254) || (o0 >= 224));
+    return !touchesReserved(c.base, c.prefix);
 }
 
 // Is plain IPv4 `ip` inside CIDR `cidr`?
@@ -439,9 +454,9 @@ function sparklineSvg(arr, color) {
     return span;
 }
 // Adaptive polling
-// Mesure le temps de réponse rpcd et ajuste l'intervalle automatiquement :
-//   > 2000ms réponse → ralentit jusqu'à 10s max
-//   < 1000ms réponse → accélère jusqu'à 1s min
+// Measures the rpcd response time and adjusts the interval:
+//   response > 2000 ms → slows down, up to 10 s
+//   response < 1000 ms → speeds up, down to 1 s
 // =============================================================================
 function adaptivePoll(self) {
     if (!self.autoRefresh) return;
@@ -456,7 +471,7 @@ function adaptivePoll(self) {
     }).then(function(result) {
         var responseTime = Date.now() - startTime;
 
-        // Premier poll : démarre à 3s pour laisser le temps au système
+        // First poll: start at 3 s to leave the router some time
         if (!self.hasPolledOnce) {
             self.pollInterval = 3;
             self.hasPolledOnce = true;
@@ -466,7 +481,7 @@ function adaptivePoll(self) {
             self.pollInterval = Math.max(self.pollInterval - 1, 1);
         }
 
-        // Mise à jour affichage intervalle
+        // Update the displayed interval
         var pollDisplay = document.getElementById('dscp_poll_interval');
         if (pollDisplay) {
             pollDisplay.textContent = _('Polling: ') + self.pollInterval + 's';
@@ -524,7 +539,7 @@ return view.extend({
     hasPolledOnce:     false,
 
     // ------------------------------------------------------------------
-    // load() — données initiales
+    // load() — initial data
     // ------------------------------------------------------------------
 load: function() {
         return Promise.all([
@@ -617,7 +632,7 @@ render: function(data) {
             style: 'font-weight:bold; margin-left:12px; line-height:2.5em;'
         }, _('Connections: 0'));
 
-        // --- Affichage intervalle de poll ---
+        // --- Polling interval display ---
         var pollDisplay = E('span', {
             id:    'dscp_poll_interval',
             style: 'margin-left:12px; color:#888; font-size:0.85em;'
@@ -728,7 +743,7 @@ render: function(data) {
             click: handleFlush
         }, _("Flush Conntrack"));
 
-        // Rendu initial + démarrage polling adaptatif
+        // First rendering, then adaptive polling
         self.renderRows(initialConns);
         adaptivePoll(self);
 

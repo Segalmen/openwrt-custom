@@ -219,6 +219,13 @@ fi
 
 INSTALL_ERRORS=0
 CRITICAL_FAIL=0
+# 1 when this run installs sqm-scripts (directly or as a dependency):
+# /etc/config/sqm is then the stock file the package has just created, not a
+# configuration to protect.
+SQM_IS_NEW=0
+if [ "$DRY_RUN" = "0" ] && [ ! -f /etc/config/sqm ] && ! pkg_installed sqm-scripts; then
+    SQM_IS_NEW=1
+fi
 info "Checking and installing required packages"
 
 for pkg in $REQUIRED_PKGS; do
@@ -402,20 +409,26 @@ info "Installing SQM configuration"
 do_run mkdir -p /etc/config
 
 SQM_CFG_REPLACED=0
+EXAMPLE_RATES=0
 
 # Bandwidth of the config being replaced, when it was already ours. Reapplied
 # after the overwrite so an update never drops the user back to the example
 # rates shipped in sqm.config.
 PREV_DOWNLOAD=""
 PREV_UPLOAD=""
-# Priority devices and ports of the config being replaced (user data, empty by
-# default in sqm.config). Read under the 2.0.0 name, else under the 1.x name.
-KEEP_OPTIONS="priority_ip:gaming_ip priority_ip6:gaming_ip6 priority_udp_ports:gaming_udp_ports priority_tcp_ports:gaming_tcp_ports"
+PREV_IFACE=""
+# Priority devices and ports, and link layer settings of the config being
+# replaced (user data). Read under the 2.0.0 name, else under the 1.x name.
+KEEP_OPTIONS="priority_ip:gaming_ip priority_ip6:gaming_ip6 priority_udp_ports:gaming_udp_ports priority_tcp_ports:gaming_tcp_ports linklayer:linklayer overhead:overhead linklayer_advanced:linklayer_advanced linklayer_adaptation_mechanism:linklayer_adaptation_mechanism tcMTU:tcMTU tcTSIZE:tcTSIZE tcMPU:tcMPU"
 PREV_KEEP=""
+# 1 when the existing config already uses our script
+CFG_IS_OURS=0
 if [ "$DRY_RUN" = "0" ] && [ -f /etc/config/sqm ]; then
     if [ "$(uci -q get sqm.@queue[0].script)" = "Seg_Layer_Cake.qos" ]; then
         PREV_DOWNLOAD="$(uci -q get sqm.@queue[0].download)"
         PREV_UPLOAD="$(uci -q get sqm.@queue[0].upload)"
+        PREV_IFACE="$(uci -q get sqm.@queue[0].interface)"
+        CFG_IS_OURS=1
         for _pair in $KEEP_OPTIONS; do
             _new="${_pair%%:*}"; _old="${_pair#*:}"
             _val="$(uci -q get "sqm.@queue[0].$_new")" || _val="$(uci -q get "sqm.@queue[0].$_old")" || _val=""
@@ -457,7 +470,8 @@ backup_active_sqm() {
 }
 
 if [ "$DRY_RUN" = "0" ]; then
-    if [ -f /etc/config/sqm ] && [ ! -f /etc/config/sqm.orig ]; then
+    # .orig is the configuration from before this project, never one of ours
+    if [ -f /etc/config/sqm ] && [ ! -f /etc/config/sqm.orig ] && [ "$CFG_IS_OURS" = "0" ]; then
         if cmp -s /etc/config/sqm sqm/sqm.config; then
             info "Existing /etc/config/sqm is already the custom version — skipping backup"
         else
@@ -466,10 +480,20 @@ if [ "$DRY_RUN" = "0" ]; then
         fi
     fi
 
-    if [ -f /etc/config/sqm ] && [ "$FORCE" = "0" ]; then
+    if [ -f /etc/config/sqm ] && [ "$FORCE" = "0" ] && [ "$SQM_IS_NEW" = "0" ]; then
         printf "\n${YEL}[?]${RST} An SQM configuration already exists.\n"
+        if [ "$CFG_IS_OURS" = "1" ]; then
+            printf "    N = keep all your settings (recommended for an update)\n"
+            printf "    y = go back to the default settings; the interface, bandwidth, link layer,\n"
+            printf "        priority devices and ports are kept\n"
+        else
+            printf "    y = use the configuration of this project (needed for a first install)\n"
+            printf "    N = keep your configuration; you then select Seg_Layer_Cake.qos in LuCI\n"
+        fi
+        printf "    Your current configuration is backed up before any change.\n"
         printf "    Overwrite with custom config? [y/N]: "
-        read -r REPLY
+        # No terminal (end of file): keep the configuration instead of stopping
+        read -r REPLY || REPLY=""
         case "$REPLY" in
             [oOyY])
                 if backup_active_sqm; then
@@ -481,7 +505,11 @@ if [ "$DRY_RUN" = "0" ]; then
                 fi
                 ;;
             *)
-                warn "SQM config kept — you will need to select Seg_Layer_Cake.qos manually in LuCI"
+                if [ "$CFG_IS_OURS" = "1" ]; then
+                    ok "SQM config kept, all your settings are unchanged"
+                else
+                    warn "SQM config kept — you will need to select Seg_Layer_Cake.qos manually in LuCI"
+                fi
                 ;;
         esac
     else
@@ -557,9 +585,10 @@ info "Installing custom LuCI SQM view"
 do_run mkdir -p /www/luci-static/resources/view/network
 
 if [ "$DRY_RUN" = "0" ]; then
-    if [ -f /www/luci-static/resources/view/network/sqm.js ] && \
-       [ ! -f /www/luci-static/resources/view/network/sqm.js.orig ]; then
-        if cmp -s /www/luci-static/resources/view/network/sqm.js sqm/sqm.js; then
+    # Back up the page of luci-app-sqm, never one of ours, whatever its
+    # version. A package update puts its own page back: .orig then follows it.
+    if [ -f /www/luci-static/resources/view/network/sqm.js ]; then
+        if grep -q "Seg_Layer_Cake" /www/luci-static/resources/view/network/sqm.js; then
             info "Existing sqm.js is already the custom version — skipping backup"
         else
             info "Backing up original sqm.js → sqm.js.orig"
@@ -587,22 +616,43 @@ else
 fi
 
 # =============================================================================
+# Install: uninstaller. The extracted archive usually lives in /tmp, which is
+# emptied at reboot.
+# =============================================================================
+if [ -f "uninstall.sh" ]; then
+    do_run cp uninstall.sh /root/openwrt-custom-uninstall.sh
+    do_run chmod 0755 /root/openwrt-custom-uninstall.sh
+    ok "Uninstaller installed → /root/openwrt-custom-uninstall.sh"
+fi
+
+# =============================================================================
 # Auto-detect WAN interface
+# The DSCP rules match the device IP traffic leaves by: pppoe-wan on a PPPoE
+# line, not the Ethernet port or VLAN below it.
 # =============================================================================
 detect_wan() {
     WAN_DEV=""
 
-    # Method 1: UCI network.wan.device
-    WAN_DEV="$(uci -q get network.wan.device 2>/dev/null)"
-
-    # Method 2: UCI network.wan.ifname (OpenWrt < 21)
-    if [ -z "$WAN_DEV" ]; then
-        WAN_DEV="$(uci -q get network.wan.ifname 2>/dev/null)"
+    # Method 1: the device netifd uses for IP traffic
+    if [ -f /lib/functions/network.sh ]; then
+        WAN_DEV="$(. /lib/functions/network.sh 2>/dev/null
+            network_flush_cache 2>/dev/null
+            network_find_wan _net 2>/dev/null || network_find_wan6 _net 2>/dev/null || _net=wan
+            network_get_device _dev "$_net" 2>/dev/null && echo "$_dev")" || WAN_DEV=""
     fi
 
-    # Method 3: default route
+    # Method 2: default route
     if [ -z "$WAN_DEV" ]; then
-        WAN_DEV="$(ip route 2>/dev/null | awk '/^default/ {print $5; exit}')"
+        WAN_DEV="$({ ip -4 route; ip -6 route; } 2>/dev/null | awk '
+            /^default/ { for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')"
+    fi
+
+    # Method 3: WAN down, read the configuration (ifname: OpenWrt < 21)
+    if [ -z "$WAN_DEV" ]; then
+        case "$(uci -q get network.wan.proto)" in
+            pppoe|pptp|l2tp) WAN_DEV="$(uci -q get network.wan.proto)-wan" ;;
+            *) WAN_DEV="$(uci -q get network.wan.device || uci -q get network.wan.ifname)" || WAN_DEV="" ;;
+        esac
     fi
 
     echo "$WAN_DEV"
@@ -635,6 +685,11 @@ info "Pre-configuring SQM via UCI"
 if [ "$DRY_RUN" = "0" ] && [ "$SQM_CFG_REPLACED" = "1" ]; then
     # Defensive: ensure @queue[0] exists before setting (A2-4)
     uci -q get sqm.@queue[0] >/dev/null 2>&1 || uci add sqm queue >/dev/null
+    if [ -n "$PREV_IFACE" ]; then
+        [ "$PREV_IFACE" = "$WAN_IFACE" ] || \
+            warn "Interface kept from the previous install: $PREV_IFACE (detected now: $WAN_IFACE)"
+        WAN_IFACE="$PREV_IFACE"
+    fi
     uci set sqm.@queue[0].interface="$WAN_IFACE"
     uci set sqm.@queue[0].enabled='1'
     uci set sqm.@queue[0].script='Seg_Layer_Cake.qos'
@@ -644,6 +699,7 @@ if [ "$DRY_RUN" = "0" ] && [ "$SQM_CFG_REPLACED" = "1" ]; then
         uci set sqm.@queue[0].upload="$PREV_UPLOAD"
         ok "Bandwidth kept from the previous install: ${PREV_DOWNLOAD}/${PREV_UPLOAD} Kbps"
     else
+        EXAMPLE_RATES=1
         warn "SQM will start at the example rates of sqm.config (100000/20000 Kbps)."
         warn "→ Set your measured rates in LuCI: Network → SQM QoS → Basic Settings"
     fi
@@ -658,7 +714,12 @@ if [ "$DRY_RUN" = "0" ] && [ "$SQM_CFG_REPLACED" = "1" ]; then
     ok "SQM UCI configuration applied"
 elif [ "$DRY_RUN" = "0" ]; then
     info "Existing SQM config preserved — UCI pre-configuration skipped"
-    info "→ In LuCI: select 'Seg_Layer_Cake.qos' as Queue Discipline script"
+    if [ "$CFG_IS_OURS" = "1" ]; then
+        # The service below is restarted on the interface that is configured
+        [ -n "$PREV_IFACE" ] && WAN_IFACE="$PREV_IFACE"
+    else
+        info "→ In LuCI: select 'Seg_Layer_Cake.qos' as Queue Discipline script"
+    fi
 else
     info "[DRY-RUN] uci set sqm.@queue[0].interface=$WAN_IFACE"
     info "[DRY-RUN] uci set sqm.@queue[0].script=Seg_Layer_Cake.qos"
@@ -711,11 +772,23 @@ if [ "$DRY_RUN" = "0" ]; then
 
     # LuCI caches the menu tree; drop it so the new tabs show up at once
     rm -f /tmp/luci-indexcache* 2>/dev/null || true
+    # LuCI puts the date of the package database in the address of its page
+    # files: without a new date, browsers keep showing the pages they cached.
+    for f in /lib/apk/db/installed /usr/lib/opkg/status; do
+        if [ -f "$f" ]; then touch "$f"; fi
+    done
     [ -x /etc/init.d/rpcd ]   && /etc/init.d/rpcd restart   && ok "rpcd restarted"
     [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd restart && ok "uhttpd restarted"
 else
     info "[DRY-RUN] Start serverrules, enable lagsim, restart sqm / rpcd / uhttpd skipped"
 fi
+
+# Offloaded packets skip both the DSCP rules and the CAKE queue
+FLOW_OFFLOAD="$(uci -q get firewall.@defaults[0].flow_offloading)$(uci -q get firewall.@defaults[0].flow_offloading_hw)" || true
+case "$FLOW_OFFLOAD" in
+    *1*) warn "Flow offloading is ON: offloaded traffic skips the DSCP rules and CAKE."
+         warn "→ Turn it off in LuCI: Network → Firewall → Routing/NAT Offloading" ;;
+esac
 
 # =============================================================================
 # Final summary
@@ -731,11 +804,18 @@ if [ "$SQM_CFG_REPLACED" = "1" ] || [ "$DRY_RUN" = "1" ]; then
     printf "  Installed version        : v%s\n" "$VERSION"
     printf "  Configured WAN interface: %s\n" "$WAN_IFACE"
     printf "  Active SQM script        : Seg_Layer_Cake.qos\n"
+elif [ "$CFG_IS_OURS" = "1" ]; then
+    printf "  Installed version        : v%s\n" "$VERSION"
+    printf "  SQM configuration        : kept, all your settings are unchanged (%s)\n" "$WAN_IFACE"
 else
     printf "  Detected WAN interface   : %s (existing config preserved — verify in LuCI)\n" "$WAN_IFACE"
     printf "  Active SQM script        : (existing config preserved — set manually in LuCI)\n"
 fi
 printf "\n"
+if [ "$EXAMPLE_RATES" = "1" ]; then
+    printf "${YEL}  SQM now limits your line to 100 Mbps down / 20 Mbps up (example rates).${RST}\n"
+    printf "${YEL}  Set your own rates in LuCI: Network → SQM QoS → Basic Settings.${RST}\n\n"
+fi
 printf "${YEL}  IMPORTANT — Post-installation steps:${RST}\n"
 printf "  1. LuCI → Network → SQM QoS\n"
 printf "     → Verify the WAN interface\n"
@@ -746,8 +826,8 @@ printf "     → Connections, Server Rules, Server History, Captures, Lag Simula
 if [ -f /root/dscp-validate.sh ] || [ -f tools/dscp-validate.sh ]; then
     printf "  3. Validate the install:\n"
     printf "     /root/dscp-validate.sh\n"
-    printf "     (use --anonymize when sharing the report publicly)\n"
+    printf "     (addresses and host name are masked; --full shows them)\n"
 fi
 printf "\n"
-printf "  To uninstall: sh uninstall.sh\n"
+printf "  To uninstall: sh /root/openwrt-custom-uninstall.sh\n"
 printf "\n"

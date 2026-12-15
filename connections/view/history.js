@@ -37,19 +37,31 @@ var callSuggestCidr = rpc.declare({
     expect: { }
 });
 
+// Private/reserved blocks, first and last address: 0/8, 10/8, 100.64/10, 127/8,
+// 169.254/16, 172.16/12, 192.168/16, 224/3. Same list in serverrules.sh,
+// luci.dscp, serverrules.js, connections.js and history.js.
+var RESERVED_BLOCKS = [
+    [ 0, 16777215 ], [ 167772160, 184549375 ], [ 1681915904, 1686110207 ],
+    [ 2130706432, 2147483647 ], [ 2851995648, 2852061183 ],
+    [ 2886729728, 2887778303 ], [ 3232235520, 3232301055 ],
+    [ 3758096384, 4294967295 ]
+];
+
+// True when a range holds any private/reserved address: 192.0.0.0/8 is
+// refused like 192.168.1.0/24, it would cut the LAN off from the router.
+function touchesReserved(base, prefix) {
+    var size = Math.pow(2, 32 - prefix);
+    var first = Math.floor(base / size) * size, last = first + size - 1;
+    return RESERVED_BLOCKS.some(function(r) { return first <= r[1] && last >= r[0]; });
+}
+
 // Minimal public-CIDR check. KEEP IN SYNC with connections.js isPublicCidr.
 function isPublicCidr(cidr) {
     var m = (cidr || '').match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d+)$/);
     if (!m) return false;
     var a = +m[1], b = +m[2], pfx = +m[5];
     if (a > 255 || b > 255 || +m[3] > 255 || +m[4] > 255 || pfx < 8 || pfx > 32) return false;
-    if (a === 10) return false;                          // 10/8
-    if (a === 172 && b >= 16 && b <= 31) return false;   // 172.16/12
-    if (a === 192 && b === 168) return false;            // 192.168/16
-    if (a === 127 || a === 0) return false;              // loopback / this
-    if (a === 169 && b === 254) return false;            // link-local
-    if (a >= 224) return false;                          // multicast/reserved
-    return true;
+    return !touchesReserved(a * 16777216 + b * 65536 + m[3] * 256 + +m[4], pfx);
 }
 
 // True when `cidr` has a valid shape but a prefix shorter than /8 (too wide).
